@@ -43,10 +43,11 @@ const dockerRun = (image: string): SpawnSyncReturns<Buffer> => {
 const isolate = (): string | undefined => {
   if (process.platform !== 'linux') return `${process.platform} has no Linux network namespaces`;
   if (loopbackOnly()) return finish('loopback-only namespace', spawnSync(command[0]!, command.slice(1), { stdio: 'inherit' }));
-  const unshare = failure('unshare', ['--user', '--map-root-user', '--net', 'true']);
+  const unshareArgs = ['--user', '--map-root-user', '--net', '--', 'sh', '-c'];
+  const unshare = failure('unshare', [...unshareArgs, 'ip link set lo up']);
   if (!unshare) {
     console.error('netns: running under unshare --user --map-root-user --net');
-    return finish('unshare', spawnSync('unshare', ['--user', '--map-root-user', '--net', '--', 'sh', '-c', 'ip link set lo up && exec "$@"', 'netns', ...command], { stdio: 'inherit' }));
+    return finish('unshare', spawnSync('unshare', [...unshareArgs, 'ip link set lo up && exec "$@"', 'netns', ...command], { stdio: 'inherit' }));
   }
   const dockerfile = readFileSync(join(root, 'scripts/netns.Dockerfile'));
   const image = `kubernetes-axi-netns:${createHash('sha256').update(dockerfile).digest('hex').slice(0, 12)}`;
@@ -54,7 +55,11 @@ const isolate = (): string | undefined => {
     ?? (failure('docker', ['image', 'inspect', image]) && failure('docker', ['build', '--tag', image, '-'], dockerfile));
   if (docker) return `unshare unavailable (${unshare}); docker unavailable (${docker})`;
   console.error(`netns: running under docker --network none (${image})`);
-  return finish('docker', dockerRun(image));
+  const result = dockerRun(image);
+  if (result.error || result.status === 125) {
+    return `unshare unavailable (${unshare}); docker unavailable (${result.error?.message ?? 'docker run exited with status 125'})`;
+  }
+  return finish('docker', result);
 };
 
 const unavailable = isolate();

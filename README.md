@@ -377,7 +377,7 @@ The verifier uses Python 3; use `python3` on Linux hosts without a `python` alia
 B5.1 verifies the reduced 0.1.x boundary: interactive and standalone-streaming requests refuse before effects, while bounded execution and offline native client/config commands remain available.
 B5.2 runs cumulative package journeys, strict types and generated-contract checks.
 Artium hosted proof is optional for the 0.1.x package gate.
-Add `--artium <frozen-checkout>` to either B5 command to opt in to hosted verification.
+On the `unshare` tier, add `--artium <frozen-checkout>` to either B5 command to opt in to hosted verification.
 Both commands then include the B4.1 workspace, B4.2 execution and B4.3 tunnel cases and inherit their hosted results.
 If no hosted cases are selected or completed, the verifier reports pending (exit 2); hosted failures or a missing hosted report produce failure (exit 1).
 B5.2 additionally runs the selected frozen Artium aggregate.
@@ -386,14 +386,18 @@ Container acceptance requires separate owner evidence and remains pending in the
 
 - For offline builds, place the official kubectl binaries named in [kubectl-pins.json](kubectl-pins.json) in `vendor/` before installing; the build checks their SHA256 digests and otherwise downloads only from the pinned official URL.
 - `npm test` runs inside a loopback-only Linux network namespace, so outbound network access is denied.
-  `scripts/netns.ts` uses `unshare` when the host allows unprivileged user namespaces; Ubuntu 24.04 restricts them by default.
-  Otherwise it runs the checks in a `docker run --network none` container built from `scripts/netns.Dockerfile` with the pinned Node, npm, Python and OpenSSL versions, using the host's Go toolchain and the npm and Go caches.
+  `scripts/netns.ts` uses `unshare` when it can create a user and network namespace and bring up loopback.
+  Ubuntu 24.04 restricts unprivileged user namespaces by default.
+  Otherwise it runs the checks in a `docker run --network none` container built from `scripts/netns.Dockerfile` with pinned Node 24.14.0 and npm 11.9.0, plus Python and OpenSSL supplied by Ubuntu 24.04 packages.
+  The Docker tier mounts only the repository, the working directory, the npm cache, and the host Go toolchain and caches.
+  Use the `unshare` tier for a `--pack` outside those paths and for hosted `--artium` journeys, which use a frozen checkout and also need `pnpm` for B5.2.
   Without either, it reports `netns: skipped` with the reason and runs nothing; set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` to fail instead, as the no-mistakes test step does.
   The verifier uses the same tier and reports pending when neither is available.
   Kubernetes command journeys fake only the external Kubernetes API, through a verified TLS loopback server with synthetic identities.
   Verifier-report regression tests substitute child verifier reports to check completed, omitted, failed and missing hosted results.
 - The package-contract check packs and installs the package offline in a temporary directory, checks the published file contract and admission module exports, and runs the installed bin with `--help` and `--version`.
-- Hosted journeys need a frozen Artium checkout: `python3 scripts/verify.py task B1.2 --mode offline --pack evidence --artium <frozen-checkout>`.
+- Hosted journeys need the `unshare` tier and a frozen Artium checkout.
+  Run `python3 scripts/verify.py task B1.2 --mode offline --pack evidence --artium <frozen-checkout>` to verify B1.2.
   Without `--artium` they are skipped with an explicit reason.
 - B3.4 also needs a verified `strace` in `KUBERNETES_AXI_TEST_WRITE_OBSERVER` with its digest in `KUBERNETES_AXI_TEST_WRITE_OBSERVER_SHA256`; without it the task reports pending and exits 2.
 - Retained fixture provenance is in [evidence/README.md](evidence/README.md).
