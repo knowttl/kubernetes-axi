@@ -363,7 +363,6 @@ Explicit multiple-name deletion, like selector-based collection deletion, requir
 
 Node and npm are pinned in [package.json](package.json), with exact dependencies in package-lock.json.
 Verification also uses Python 3.12.3 and OpenSSL 3.0.13, plus `ip` and `prlimit`.
-Network-isolated checks need either `unshare` with permission to create a user and network namespace, or rootful Docker.
 
 ```text
 npm ci
@@ -377,30 +376,35 @@ The verifier uses Python 3; use `python3` on Linux hosts without a `python` alia
 B5.1 verifies the reduced 0.1.x boundary: interactive and standalone-streaming requests refuse before effects, while bounded execution and offline native client/config commands remain available.
 B5.2 runs cumulative package journeys, strict types and generated-contract checks.
 Artium hosted proof is optional for the 0.1.x package gate.
-On the `unshare` tier, add `--artium <frozen-checkout>` to either B5 command to opt in to hosted verification.
+Add `--artium <frozen-checkout>` to either B5 command to opt in to hosted verification.
+Hosted journeys use the host tools in an existing loopback-only namespace or one created by `unshare`.
 Both commands then include the B4.1 workspace, B4.2 execution and B4.3 tunnel cases and inherit their hosted results.
-If no hosted cases are selected or completed, the verifier reports pending (exit 2); hosted failures or a missing hosted report produce failure (exit 1).
-B5.2 additionally runs the selected frozen Artium aggregate.
+When hosted verification is requested, the verifier reports pending (exit 2) if no hosted cases are selected or completed.
+Hosted failures or a missing hosted report produce failure (exit 1).
+B5.2 additionally uses `pnpm` to run the selected frozen Artium aggregate.
 For B5.2 with `--artium`, private hygiene runs when `ARTIUM_AXI_HYGIENE_DENY_LIST_FILE` supplies the owner's external deny list; otherwise it reports pending.
 Container acceptance requires separate owner evidence and remains pending in the verifier.
 
 - For offline builds, place the official kubectl binaries named in [kubectl-pins.json](kubectl-pins.json) in `vendor/` before installing; the build checks their SHA256 digests and otherwise downloads only from the pinned official URL.
-- `npm test` runs inside a loopback-only Linux network namespace, so outbound network access is denied.
-  `scripts/netns.ts` uses `unshare` when it can create a user and network namespace and bring up loopback.
-  Ubuntu 24.04 restricts unprivileged user namespaces by default.
-  Otherwise it runs the checks in a Docker container created with `--network none` from `scripts/netns.Dockerfile` with pinned Node 24.14.0 and npm 11.9.0, plus Python and OpenSSL supplied by Ubuntu 24.04 packages.
+- `npm test` and the Linux verifier use `scripts/netns.ts` to run the checks and their descendants in a loopback-only network namespace.
+  The helper reuses a namespace that contains only loopback and brings the interface up if needed.
+  Otherwise it tries `unshare` to create a user and network namespace with loopback up.
+  If `unshare` is unavailable, as on Ubuntu 24.04 hosts that restrict unprivileged user namespaces, the helper uses Docker with `--network none`.
+  When the image is absent, Docker builds it before starting the checks using [scripts/netns.Dockerfile](scripts/netns.Dockerfile), which uses the Linux x64 Node distribution and Ubuntu 24.04 packages for Python and OpenSSL.
   The Docker tier requires access to a rootful daemon, for example through the `docker` group, because the container uses the host UID and GID to write to the checkout and caches.
-  The Docker tier mounts only the repository, the working directory, the npm cache, and the host Go toolchain and caches.
-  The Docker tier mounts the directory reported by `go env GOROOT` and requires a self-contained Go installation such as the official go.dev tarball because some distribution packages link sources and headers outside that directory.
-  Use the `unshare` tier for a `--pack` outside those paths and for hosted `--artium` journeys, which use a frozen checkout and also need `pnpm` for B5.2.
-  Without either, it reports `netns: skipped` with the reason and runs nothing; set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` to fail instead, as the no-mistakes test step does.
-  The verifier uses the same tier and reports pending when neither is available.
+  Keep the Docker `--pack` path under the mounted checkout or working directory.
+  Populate the host npm cache reported by `npm config get cache` before running offline checks.
+  The container mounts that cache and the Go directories reported by `go env` when those paths exist on the host.
+  The Go checks need cached modules and a self-contained `GOROOT`, such as the official go.dev tarball, because some distribution packages link sources and headers outside that directory.
+  If the host Go build cache directory does not exist, Go uses its container-local default.
+  When the helper reports isolation unavailable, `npm test` prints `netns: skipped` with the reason and exits 0.
+  Set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` for exit 2 with `netns: unavailable`, as the no-mistakes test step does.
+  The Linux verifier requires isolation and reports that diagnostic as pending (exit 2).
   Kubernetes command journeys fake only the external Kubernetes API, through a verified TLS loopback server with synthetic identities.
   Verifier-report regression tests substitute child verifier reports to check completed, omitted, failed and missing hosted results.
 - The package-contract check packs and installs the package offline in a temporary directory, checks the published file contract and admission module exports, and runs the installed bin with `--help` and `--version`.
-- Hosted journeys need the `unshare` tier and a frozen Artium checkout.
-  Run `python3 scripts/verify.py task B1.2 --mode offline --pack evidence --artium <frozen-checkout>` to verify B1.2.
-  Without `--artium` they are skipped with an explicit reason.
+- Run `python3 scripts/verify.py task B1.2 --mode offline --pack evidence --artium <frozen-checkout>` for the hosted B1.2 journey using the same host setup as the hosted B5 checks.
+  Without `--artium` the verifier reports why it skipped the hosted journey.
 - B3.4 also needs a verified `strace` in `KUBERNETES_AXI_TEST_WRITE_OBSERVER` with its digest in `KUBERNETES_AXI_TEST_WRITE_OBSERVER_SHA256`; without it the task reports pending and exits 2.
 - Retained fixture provenance is in [evidence/README.md](evidence/README.md).
 - Release Please opens release PRs on `main`; merging one publishes to npm with provenance through the `release-please.yml` workflow.

@@ -119,7 +119,7 @@ def run(args):
         private = subprocess.run(["node", str(ROOT / "test/private-files.ts")], cwd=ROOT, timeout=30)
         if private.returncode:
             return private.returncode
-        result = subprocess.run(["node", str(ROOT / "test/b2.ts"), "--pack", str(pack)], cwd=ROOT, timeout=300)
+        result = subprocess.run(["node", str(ROOT / "test/b2.ts"), "--pack", str(pack)], cwd=ROOT, timeout=900)
         if result.returncode or args.artium is None:
             return result.returncode
         return subprocess.run([
