@@ -75,23 +75,23 @@ def run(args):
     if platform.system() == "Linux" and not args.network_isolated:
         # The namespace has no uplink. Every descendant, including native kubectl,
         # inherits this boundary; a JavaScript transport mock cannot provide it.
-        for executable in ["unshare", "ip"]:
-            if shutil.which(executable) is None:
-                raise PendingPrerequisite(f"{executable} is required for isolated offline Linux verification.")
         isolated = subprocess.run([
-            "unshare", "--user", "--map-root-user", "--net", "--",
-            sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--network-isolated",
-        ], check=False, capture_output=True, text=True)
-        if isolated.stderr.startswith("unshare:"):
-            raise PendingPrerequisite("Permission to create an isolated user and network namespace is required.")
+            "node", str(ROOT / "scripts/netns.ts"),
+            "python3", str(Path(__file__).resolve()), *sys.argv[1:], "--network-isolated",
+        ], check=False, capture_output=True, text=True, env={**os.environ, "KUBERNETES_AXI_TEST_REQUIRE_NETNS": "1"})
+        unavailable = next((line for line in isolated.stderr.splitlines() if line.startswith("netns: unavailable: ")), None)
+        if isolated.returncode == 2 and unavailable:
+            raise PendingPrerequisite(f"A loopback-only network namespace is required; {unavailable.removeprefix('netns: unavailable: ')}")
         sys.stdout.write(isolated.stdout)
         sys.stderr.write(isolated.stderr)
         return isolated.returncode
     if args.network_isolated:
         links = subprocess.run(["ip", "-json", "link", "show"], check=True, capture_output=True, text=True, timeout=10)
-        if [link["ifname"] for link in json.loads(links.stdout)] != ["lo"]:
+        interfaces = json.loads(links.stdout)
+        if [link["ifname"] for link in interfaces] != ["lo"]:
             raise ValueError("offline verification requires a loopback-only network namespace")
-        subprocess.run(["ip", "link", "set", "lo", "up"], check=True, capture_output=True, timeout=10)
+        if "UP" not in interfaces[0]["flags"]:
+            subprocess.run(["ip", "link", "set", "lo", "up"], check=True, capture_output=True, timeout=10)
     pack = args.pack.resolve()
     if args.command == "task" and args.target in ("B5.1", "B5.2"):
         if platform.system() != "Linux":
@@ -119,11 +119,7 @@ def run(args):
         private = subprocess.run(["node", str(ROOT / "test/private-files.ts")], cwd=ROOT, timeout=30)
         if private.returncode:
             return private.returncode
-        result = subprocess.run(
-            ["unshare", "--user", "--map-root-user", "--net", "--", "sh", "-c",
-             'ip link set lo up && exec node "$1" --pack "$2"', "verify-b2-b3", str(ROOT / "test/b2.ts"), str(pack)],
-            cwd=ROOT, timeout=300,
-        )
+        result = subprocess.run(["node", str(ROOT / "test/b2.ts"), "--pack", str(pack)], cwd=ROOT, timeout=900)
         if result.returncode or args.artium is None:
             return result.returncode
         return subprocess.run([

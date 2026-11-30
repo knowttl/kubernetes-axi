@@ -19,7 +19,7 @@ const pack = process.argv.includes('--pack') ? resolve(process.argv[process.argv
 // Running the whole harness in an empty network namespace denies outbound calls
 // for Node, npm and every real kubectl child, including any attempted DNS lookup.
 assert.equal(process.platform, 'linux', 'B2 native test evidence currently requires Linux network namespaces; other hosts remain pending');
-assert.equal(readFileSync('/proc/net/route', 'utf8').trim().split('\n').length, 1, 'Run under unshare --user --map-root-user --net with only loopback enabled');
+assert.equal(readFileSync('/proc/net/route', 'utf8').trim().split('\n').length, 1, 'Run through node scripts/netns.ts with only loopback enabled');
 const directory = mkdtempSync(join(tmpdir(), 'kubernetes-axi-b2-'));
 const hashes = JSON.parse(readFileSync(join(root, 'evidence/fixture-hashes.json'), 'utf8')) as Record<string, string>;
 for (const [file, hash] of Object.entries(hashes)) assert.equal(createHash('sha256').update(readFileSync(join(pack, file))).digest('hex'), hash, file);
