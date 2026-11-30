@@ -363,7 +363,7 @@ Explicit multiple-name deletion, like selector-based collection deletion, requir
 
 Node and npm are pinned in [package.json](package.json), with exact dependencies in package-lock.json.
 Verification also uses Python 3.12.3 and OpenSSL 3.0.13, plus `ip` and `prlimit`.
-Network-isolated checks need either `unshare` with permission to create a user and network namespace, or Docker.
+Network-isolated checks need either `unshare` with permission to create a user and network namespace, or rootful Docker.
 
 ```text
 npm ci
@@ -388,7 +388,8 @@ Container acceptance requires separate owner evidence and remains pending in the
 - `npm test` runs inside a loopback-only Linux network namespace, so outbound network access is denied.
   `scripts/netns.ts` uses `unshare` when it can create a user and network namespace and bring up loopback.
   Ubuntu 24.04 restricts unprivileged user namespaces by default.
-  Otherwise it runs the checks in a `docker run --network none` container built from `scripts/netns.Dockerfile` with pinned Node 24.14.0 and npm 11.9.0, plus Python and OpenSSL supplied by Ubuntu 24.04 packages.
+  Otherwise it runs the checks in a Docker container created with `--network none` from `scripts/netns.Dockerfile` with pinned Node 24.14.0 and npm 11.9.0, plus Python and OpenSSL supplied by Ubuntu 24.04 packages.
+  The Docker tier requires access to a rootful daemon, for example through the `docker` group, because the container uses the host UID and GID to write to the checkout and caches.
   The Docker tier mounts only the repository, the working directory, the npm cache, and the host Go toolchain and caches.
   Use the `unshare` tier for a `--pack` outside those paths and for hosted `--artium` journeys, which use a frozen checkout and also need `pnpm` for B5.2.
   Without either, it reports `netns: skipped` with the reason and runs nothing; set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` to fail instead, as the no-mistakes test step does.

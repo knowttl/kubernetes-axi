@@ -9,11 +9,12 @@ const root = resolve(import.meta.dirname, '..');
 const command = process.argv.slice(2);
 assert(command.length > 0, 'usage: node scripts/netns.ts <command> [arguments...]');
 
-const failure = (binary: string, args: string[], input?: Buffer): string | undefined => {
-  const result = spawnSync(binary, args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', input ? 'inherit' : 'pipe'] });
+const failureReason = (binary: string, result: SpawnSyncReturns<string>): string | undefined => {
   if (result.status === 0) return undefined;
   return result.error?.message ?? (result.stderr?.trim().split('\n').at(-1) || `${binary} exited with status ${result.status}`);
 };
+const failure = (binary: string, args: string[], input?: Buffer): string | undefined =>
+  failureReason(binary, spawnSync(binary, args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', input ? 'inherit' : 'pipe'] }));
 const finish = (tier: string, result: SpawnSyncReturns<Buffer>): undefined => {
   if (result.error) console.error(`netns: ${tier}: ${result.error.message}`);
   process.exitCode = result.status ?? 1;
@@ -21,10 +22,11 @@ const finish = (tier: string, result: SpawnSyncReturns<Buffer>): undefined => {
 const loopbackOnly = (): boolean => readFileSync('/proc/net/dev', 'utf8').trim().split('\n').slice(2)
   .map(line => line.split(':')[0]!.trim()).join() === 'lo';
 
-const dockerRun = (image: string): SpawnSyncReturns<Buffer> => {
+const dockerCreate = (image: string): SpawnSyncReturns<string> => {
   const go = spawnSync('go', ['env', '-json', 'GOROOT', 'GOMODCACHE', 'GOCACHE'], { encoding: 'utf8' });
   const goEnvironment = go.status === 0 ? JSON.parse(go.stdout) as Record<'GOROOT' | 'GOMODCACHE' | 'GOCACHE', string> : undefined;
-  const npmCache = process.env.npm_config_cache ?? join(homedir(), '.npm');
+  const npmCache = process.env.npm_config_cache
+    ?? (spawnSync('npm', ['config', 'get', 'cache'], { encoding: 'utf8' }).stdout?.trim() || join(homedir(), '.npm'));
   const paths = [root, process.cwd(), npmCache, ...Object.values(goEnvironment ?? {})].filter(path => path && existsSync(path));
   const mounts = [...new Set(paths)].filter((path, _, all) => !all.some(other => path.startsWith(other + '/')));
   const environment = {
@@ -33,16 +35,26 @@ const dockerRun = (image: string): SpawnSyncReturns<Buffer> => {
     ...(goEnvironment ? { GOMODCACHE: goEnvironment.GOMODCACHE, GOCACHE: goEnvironment.GOCACHE } : {}),
     ...(process.env.npm_config_offline ? { npm_config_offline: process.env.npm_config_offline } : {}),
   };
-  return spawnSync('docker', ['run', '--rm', '--init', '--pull', 'never', '--network', 'none',
+  return spawnSync('docker', ['create', '--rm', '--init', '--pull', 'never', '--network', 'none',
     '--user', `${process.getuid!()}:${process.getgid!()}`, '--workdir', process.cwd(),
     ...mounts.flatMap(path => ['--volume', `${path}:${path}`]),
     ...Object.entries(environment).flatMap(([name, value]) => ['--env', `${name}=${value}`]),
-    image, ...command], { stdio: 'inherit' });
+    image, ...command], { encoding: 'utf8' });
 };
 
 const isolate = (): string | undefined => {
   if (process.platform !== 'linux') return `${process.platform} has no Linux network namespaces`;
-  if (loopbackOnly()) return finish('loopback-only namespace', spawnSync(command[0]!, command.slice(1), { stdio: 'inherit' }));
+  if (loopbackOnly()) {
+    const links = spawnSync('ip', ['-json', 'link', 'show', 'lo'], { encoding: 'utf8' });
+    const inspect = failureReason('ip link show lo', links);
+    if (inspect) return `cannot inspect loopback (${inspect})`;
+    const [loopback] = JSON.parse(links.stdout) as [{ flags: string[] }];
+    if (!loopback.flags.includes('UP')) {
+      const setup = failure('ip', ['link', 'set', 'lo', 'up']);
+      if (setup) return `cannot bring up loopback (${setup})`;
+    }
+    return finish('loopback-only namespace', spawnSync(command[0]!, command.slice(1), { stdio: 'inherit' }));
+  }
   const unshareArgs = ['--user', '--map-root-user', '--net', '--', 'sh', '-c'];
   const unshare = failure('unshare', [...unshareArgs, 'ip link set lo up']);
   if (!unshare) {
@@ -54,12 +66,12 @@ const isolate = (): string | undefined => {
   const docker = failure('docker', ['info', '--format', '{{.ServerVersion}}'])
     ?? (failure('docker', ['image', 'inspect', image]) && failure('docker', ['build', '--tag', image, '-'], dockerfile));
   if (docker) return `unshare unavailable (${unshare}); docker unavailable (${docker})`;
+  const container = dockerCreate(image);
+  const create = failureReason('docker create', container);
+  if (create) return `unshare unavailable (${unshare}); docker unavailable (${create})`;
+  if (container.stderr) process.stderr.write(container.stderr);
   console.error(`netns: running under docker --network none (${image})`);
-  const result = dockerRun(image);
-  if (result.error || result.status === 125) {
-    return `unshare unavailable (${unshare}); docker unavailable (${result.error?.message ?? 'docker run exited with status 125'})`;
-  }
-  return finish('docker', result);
+  return finish('docker', spawnSync('docker', ['start', '--attach', container.stdout.trim()], { stdio: 'inherit' }));
 };
 
 const unavailable = isolate();
