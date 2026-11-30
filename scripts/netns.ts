@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '..');
+const command = process.argv.slice(2);
+assert(command.length > 0, 'usage: node scripts/netns.ts <command> [arguments...]');
+
+const failure = (binary: string, args: string[], input?: Buffer): string | undefined => {
+  const result = spawnSync(binary, args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', input ? 'inherit' : 'pipe'] });
+  if (result.status === 0) return undefined;
+  return result.error?.message ?? (result.stderr?.trim().split('\n').at(-1) || `${binary} exited with status ${result.status}`);
+};
+const finish = (tier: string, result: SpawnSyncReturns<Buffer>): undefined => {
+  if (result.error) console.error(`netns: ${tier}: ${result.error.message}`);
+  process.exitCode = result.status ?? 1;
+};
+const loopbackOnly = (): boolean => readFileSync('/proc/net/dev', 'utf8').trim().split('\n').slice(2)
+  .map(line => line.split(':')[0]!.trim()).join() === 'lo';
+
+const dockerRun = (image: string): SpawnSyncReturns<Buffer> => {
+  const go = spawnSync('go', ['env', '-json', 'GOROOT', 'GOMODCACHE', 'GOCACHE'], { encoding: 'utf8' });
+  const goEnvironment = go.status === 0 ? JSON.parse(go.stdout) as Record<'GOROOT' | 'GOMODCACHE' | 'GOCACHE', string> : undefined;
+  const npmCache = process.env.npm_config_cache ?? join(homedir(), '.npm');
+  const paths = [root, process.cwd(), npmCache, ...Object.values(goEnvironment ?? {})].filter(path => path && existsSync(path));
+  const mounts = [...new Set(paths)].filter((path, _, all) => !all.some(other => path.startsWith(other + '/')));
+  const environment = {
+    HOME: '/tmp', npm_config_cache: npmCache,
+    PATH: `${goEnvironment ? goEnvironment.GOROOT + '/bin:' : ''}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+    ...(goEnvironment ? { GOMODCACHE: goEnvironment.GOMODCACHE, GOCACHE: goEnvironment.GOCACHE } : {}),
+    ...(process.env.npm_config_offline ? { npm_config_offline: process.env.npm_config_offline } : {}),
+  };
+  return spawnSync('docker', ['run', '--rm', '--init', '--pull', 'never', '--network', 'none',
+    '--user', `${process.getuid!()}:${process.getgid!()}`, '--workdir', process.cwd(),
+    ...mounts.flatMap(path => ['--volume', `${path}:${path}`]),
+    ...Object.entries(environment).flatMap(([name, value]) => ['--env', `${name}=${value}`]),
+    image, ...command], { stdio: 'inherit' });
+};
+
+const isolate = (): string | undefined => {
+  if (process.platform !== 'linux') return `${process.platform} has no Linux network namespaces`;
+  if (loopbackOnly()) return finish('loopback-only namespace', spawnSync(command[0]!, command.slice(1), { stdio: 'inherit' }));
+  const unshare = failure('unshare', ['--user', '--map-root-user', '--net', 'true']);
+  if (!unshare) {
+    console.error('netns: running under unshare --user --map-root-user --net');
+    return finish('unshare', spawnSync('unshare', ['--user', '--map-root-user', '--net', '--', 'sh', '-c', 'ip link set lo up && exec "$@"', 'netns', ...command], { stdio: 'inherit' }));
+  }
+  const dockerfile = readFileSync(join(root, 'scripts/netns.Dockerfile'));
+  const image = `kubernetes-axi-netns:${createHash('sha256').update(dockerfile).digest('hex').slice(0, 12)}`;
+  const docker = failure('docker', ['info', '--format', '{{.ServerVersion}}'])
+    ?? (failure('docker', ['image', 'inspect', image]) && failure('docker', ['build', '--tag', image, '-'], dockerfile));
+  if (docker) return `unshare unavailable (${unshare}); docker unavailable (${docker})`;
+  console.error(`netns: running under docker --network none (${image})`);
+  return finish('docker', dockerRun(image));
+};
+
+const unavailable = isolate();
+if (unavailable && process.env.KUBERNETES_AXI_TEST_REQUIRE_NETNS === '1') {
+  console.error(`netns: unavailable: ${unavailable}`);
+  process.exitCode = 2;
+} else if (unavailable) console.error(`netns: skipped ${command.join(' ')}: no loopback-only network namespace (${unavailable})`);

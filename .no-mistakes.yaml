@@ -1,7 +1,7 @@
 no_ci: true
 commands:
   prepare: npm ci --offline
-  test: npm test --offline
+  test: KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 npm test --offline
   lint: npm run lint --offline
 review:
   path_instructions:

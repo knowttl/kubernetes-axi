@@ -362,7 +362,8 @@ Explicit multiple-name deletion, like selector-based collection deletion, requir
 ## Development
 
 Node and npm are pinned in [package.json](package.json), with exact dependencies in package-lock.json.
-Verification also uses Python 3.12.3 and OpenSSL 3.0.13, plus `unshare`, `ip` and `prlimit` with permission to create a user and network namespace.
+Verification also uses Python 3.12.3 and OpenSSL 3.0.13, plus `ip` and `prlimit`.
+Network-isolated checks need either `unshare` with permission to create a user and network namespace, or Docker.
 
 ```text
 npm ci
@@ -384,7 +385,11 @@ For B5.2 with `--artium`, private hygiene runs when `ARTIUM_AXI_HYGIENE_DENY_LIS
 Container acceptance requires separate owner evidence and remains pending in the verifier.
 
 - For offline builds, place the official kubectl binaries named in [kubectl-pins.json](kubectl-pins.json) in `vendor/` before installing; the build checks their SHA256 digests and otherwise downloads only from the pinned official URL.
-- `npm test` runs inside a loopback-only Linux namespace, so outbound network access is denied.
+- `npm test` runs inside a loopback-only Linux network namespace, so outbound network access is denied.
+  `scripts/netns.ts` uses `unshare` when the host allows unprivileged user namespaces; Ubuntu 24.04 restricts them by default.
+  Otherwise it runs the checks in a `docker run --network none` container built from `scripts/netns.Dockerfile` with the pinned Node, npm, Python and OpenSSL versions, using the host's Go toolchain and the npm and Go caches.
+  Without either, it reports `netns: skipped` with the reason and runs nothing; set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` to fail instead, as the no-mistakes test step does.
+  The verifier uses the same tier and reports pending when neither is available.
   Kubernetes command journeys fake only the external Kubernetes API, through a verified TLS loopback server with synthetic identities.
   Verifier-report regression tests substitute child verifier reports to check completed, omitted, failed and missing hosted results.
 - The package-contract check packs and installs the package offline in a temporary directory, checks the published file contract and admission module exports, and runs the installed bin with `--help` and `--version`.
