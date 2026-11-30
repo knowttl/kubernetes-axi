@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
 const command = process.argv.slice(2);
@@ -24,17 +24,18 @@ const loopbackOnly = (): boolean => readFileSync('/proc/net/dev', 'utf8').trim()
 const dockerCreate = (image: string, npmCache: string): SpawnSyncReturns<string> => {
   const go = spawnSync('go', ['env', '-json', 'GOROOT', 'GOMODCACHE', 'GOCACHE'], { encoding: 'utf8' });
   const goEnvironment = go.status === 0 ? JSON.parse(go.stdout) as Record<'GOROOT' | 'GOMODCACHE' | 'GOCACHE', string> : undefined;
-  const paths = [root, process.cwd(), npmCache, ...Object.values(goEnvironment ?? {})].filter(path => path && existsSync(path));
-  const mounts = [...new Set(paths)].filter((path, _, all) => !all.some(other => path.startsWith(other + '/')));
+  const paths = [root, process.cwd(), npmCache, ...Object.values(goEnvironment ?? {})];
+  const mounts = new Set(paths.filter(path => isAbsolute(path) && existsSync(path)));
   const environment = {
     HOME: '/tmp', npm_config_cache: npmCache,
     PATH: `${goEnvironment ? goEnvironment.GOROOT + '/bin:' : ''}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
-    ...(goEnvironment ? { GOMODCACHE: goEnvironment.GOMODCACHE, GOCACHE: goEnvironment.GOCACHE } : {}),
+    ...(goEnvironment && mounts.has(goEnvironment.GOMODCACHE) ? { GOMODCACHE: goEnvironment.GOMODCACHE } : {}),
+    ...(goEnvironment && mounts.has(goEnvironment.GOCACHE) ? { GOCACHE: goEnvironment.GOCACHE } : {}),
     ...(process.env.npm_config_offline ? { npm_config_offline: process.env.npm_config_offline } : {}),
   };
   return spawnSync('docker', ['create', '--rm', '--init', '--pull', 'never', '--network', 'none',
     '--user', `${process.getuid!()}:${process.getgid!()}`, '--workdir', process.cwd(),
-    ...mounts.flatMap(path => ['--volume', `${path}:${path}`]),
+    ...[...mounts].flatMap(path => ['--volume', `${path}:${path}`]),
     ...Object.entries(environment).flatMap(([name, value]) => ['--env', `${name}=${value}`]),
     image, ...command], { encoding: 'utf8' });
 };
