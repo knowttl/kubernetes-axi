@@ -391,6 +391,7 @@ Container acceptance requires separate owner evidence and remains pending in the
   Otherwise it runs the checks in a Docker container created with `--network none` from `scripts/netns.Dockerfile` with pinned Node 24.14.0 and npm 11.9.0, plus Python and OpenSSL supplied by Ubuntu 24.04 packages.
   The Docker tier requires access to a rootful daemon, for example through the `docker` group, because the container uses the host UID and GID to write to the checkout and caches.
   The Docker tier mounts only the repository, the working directory, the npm cache, and the host Go toolchain and caches.
+  The Docker tier mounts the directory reported by `go env GOROOT` and requires a self-contained Go installation such as the official go.dev tarball because some distribution packages link sources and headers outside that directory.
   Use the `unshare` tier for a `--pack` outside those paths and for hosted `--artium` journeys, which use a frozen checkout and also need `pnpm` for B5.2.
   Without either, it reports `netns: skipped` with the reason and runs nothing; set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` to fail instead, as the no-mistakes test step does.
   The verifier uses the same tier and reports pending when neither is available.

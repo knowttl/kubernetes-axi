@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -22,11 +21,9 @@ const finish = (tier: string, result: SpawnSyncReturns<Buffer>): undefined => {
 const loopbackOnly = (): boolean => readFileSync('/proc/net/dev', 'utf8').trim().split('\n').slice(2)
   .map(line => line.split(':')[0]!.trim()).join() === 'lo';
 
-const dockerCreate = (image: string): SpawnSyncReturns<string> => {
+const dockerCreate = (image: string, npmCache: string): SpawnSyncReturns<string> => {
   const go = spawnSync('go', ['env', '-json', 'GOROOT', 'GOMODCACHE', 'GOCACHE'], { encoding: 'utf8' });
   const goEnvironment = go.status === 0 ? JSON.parse(go.stdout) as Record<'GOROOT' | 'GOMODCACHE' | 'GOCACHE', string> : undefined;
-  const npmCache = process.env.npm_config_cache
-    ?? (spawnSync('npm', ['config', 'get', 'cache'], { encoding: 'utf8' }).stdout?.trim() || join(homedir(), '.npm'));
   const paths = [root, process.cwd(), npmCache, ...Object.values(goEnvironment ?? {})].filter(path => path && existsSync(path));
   const mounts = [...new Set(paths)].filter((path, _, all) => !all.some(other => path.startsWith(other + '/')));
   const environment = {
@@ -66,7 +63,10 @@ const isolate = (): string | undefined => {
   const docker = failure('docker', ['info', '--format', '{{.ServerVersion}}'])
     ?? (failure('docker', ['image', 'inspect', image]) && failure('docker', ['build', '--tag', image, '-'], dockerfile));
   if (docker) return `unshare unavailable (${unshare}); docker unavailable (${docker})`;
-  const container = dockerCreate(image);
+  const cache = spawnSync('npm', ['config', 'get', 'cache'], { encoding: 'utf8' });
+  const cacheError = failureReason('npm config get cache', cache);
+  if (cacheError) return `unshare unavailable (${unshare}); docker unavailable (cannot resolve npm cache: ${cacheError})`;
+  const container = dockerCreate(image, cache.stdout.trim());
   const create = failureReason('docker create', container);
   if (create) return `unshare unavailable (${unshare}); docker unavailable (${create})`;
   if (container.stderr) process.stderr.write(container.stderr);
