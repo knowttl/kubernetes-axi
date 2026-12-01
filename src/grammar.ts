@@ -154,8 +154,8 @@ export function parse(args: string[], session = false): Invocation {
     if (flag.type === 'bool' && !/^(true|false|1|0|t|f|TRUE|FALSE|True|False|T|F)$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires a boolean.`, 2);
     if (/^u?int(32|64)?$/.test(flag.type) && !/^-?\d+$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires an integer.`, 2);
     if (native && !session && !workflow && flag.name === 'filename') {
-      const paths = Array.from(value.matchAll(/(?:^|,|\n)("(?:[^"]|"")*"|[^",\r\n]*)(?=,|\r?\n|$)/g), match => match[1]!.replace(/^"|"$/g, ''));
-      stdinInput ||= paths.includes('-');
+      const csv = value.replace(/^(?:\r?\n)+|\r$/g, '');
+      stdinInput ||= /^(?:(?:"(?:[^"]|"")*"|[^",\n]*),)*(?:-|"-")(?=,|\r?\n|$)/.test(csv);
     }
     if (command.path === 'set env' && flag.name === 'env' && value === '-') stdinInput = true;
     if (session && (flag.effect === 'fileRead' || flag.name === 'kustomize')) {

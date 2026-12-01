@@ -285,6 +285,14 @@ export async function checkMutations({ run, check, environment, directory, reque
     assert.equal(result.stdout.trim(), 'configmap/selected');
     assert.equal(objects.get(`${core}/configmaps/selected`)!.data.value, 'after');
   });
+  await test('passthrough-write-raw:first-filename-record', async () => {
+    const path = `${core}/configmaps`;
+    const filename = join(directory, 'first,record\nmanifest.json');
+    writeFileSync(filename, JSON.stringify(passthroughManifest));
+    const result = await run(['native', '--', 'create', `--raw=${path}`, `--filename=\r\n"${filename}"\r\n-`]);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.deepEqual(effects.map(({ method, path, body }) => ({ method, path, body })), [{ method: 'POST', path, body: passthroughManifest }]);
+  });
   await test('passthrough-write-raw-dry-run-query', async () => {
     writeFileSync(passthroughFile, JSON.stringify(passthroughManifest));
     const path = `${core}/configmaps`;
@@ -414,6 +422,10 @@ export async function checkMutations({ run, check, environment, directory, reque
     ['stdin-file', ['apply', '-f', '-'], 'USAGE', /write the input to a file/i],
     ['stdin-raw', ['create', `--raw=${core}/configmaps`, '-f-'], 'USAGE', /write the input to a file/i],
     ['stdin-repeated-filename', ['apply', '--filename=first.yaml,"-"', '-f', 'second.yaml'], 'USAGE', /write the input to a file/i],
+    ['stdin-filename-final-cr', ['apply', '-f', '-\r'], 'USAGE', /write the input to a file/i],
+    ['stdin-raw-create-final-cr', ['create', `--raw=${core}/configmaps`, '-f-\r'], 'USAGE', /write the input to a file/i],
+    ['stdin-raw-replace-final-cr', ['replace', `--raw=${core}/configmaps/selected`, '--filename="-"\r'], 'USAGE', /write the input to a file/i],
+    ['stdin-raw-delete-final-cr', ['delete', `--raw=${core}/configmaps/selected`, '--filename=\r\n-\r'], 'USAGE', /write the input to a file/i],
     ['stdin-env-argument', ['set', 'env', 'deployment/selected', '-'], 'USAGE', /write the input to a file/i],
     ['stdin-env-flag', ['set', 'env', 'deployment/selected', '--env=-', '--env=KEY=value'], 'USAGE', /write the input to a file/i],
     ['template', ['create', 'configmap', 'selected', '--template=local.txt'], 'USAGE', /--template/],
