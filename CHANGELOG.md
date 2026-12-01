@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7](https://github.com/knowttl/kubernetes-axi/compare/kubernetes-axi-v0.1.6...kubernetes-axi-v0.1.7) (2026-12-01)
+
+
+### Features
+
+* enable native passthrough writes by default ([#67](https://github.com/knowttl/kubernetes-axi/issues/67)) ([a81132b](https://github.com/knowttl/kubernetes-axi/commit/a81132bff28a0ce8cf9637016770bfd51da8e0c7))
+
 ## [0.1.6](https://github.com/knowttl/kubernetes-axi/compare/kubernetes-axi-v0.1.5...kubernetes-axi-v0.1.6) (2026-11-13)
 
 
