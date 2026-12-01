@@ -170,7 +170,7 @@ export function mutationFixture(request: IncomingMessage, response: ServerRespon
 
 interface Harness {
   cli: string;
-  run: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
+  run: (args: string[], executable?: string, cwd?: string) => Promise<{ code: number; stdout: string; stderr: string }>;
   check: (id: string, test: () => Promise<void>) => Promise<void>;
   environment: NodeJS.ProcessEnv;
   directory: string;
@@ -256,7 +256,11 @@ export async function checkMutations({ run, check, environment, directory, reque
     assert.deepEqual(effects.map(effect => ({ method: effect.method, path: effect.path, dryRun: effect.dryRun })), [{ method, path, dryRun: false }]);
     if (body) assert.deepEqual(effects[0]!.body, body);
     if (name === 'patch') assert.equal(objects.get(path)!.data.value, 'after');
-    if (name === 'raw-create') assert.equal(objects.get(`${core}/configmaps/passthrough-created`)!.data.value, 'direct');
+    if (name === 'raw-create') {
+      const routes = requests.map(request => new URL(request, 'https://local')).filter(route => route.pathname === path);
+      assert.deepEqual(routes.map(route => route.searchParams.get('fieldManager')), ['axi-test']);
+      assert.equal(objects.get(`${core}/configmaps/passthrough-created`)!.data.value, 'direct');
+    }
     if (name === 'delete') assert(!objects.has(path));
     if (name === 'debug') assert.equal(objects.get(`${core}/pods/pod-a`)!.spec.ephemeralContainers.at(-1).name, 'debugger');
     assert.deepEqual(objects.get(`${core}/configmaps/decoy`), decoy);
@@ -267,11 +271,45 @@ export async function checkMutations({ run, check, environment, directory, reque
     assert.equal(result.stdout.trim(), 'configmap/selected');
     assert.equal(objects.get(`${core}/configmaps/selected`)!.data.value, 'after');
   });
+  await test('passthrough-write-raw-dry-run-query', async () => {
+    writeFileSync(passthroughFile, JSON.stringify(passthroughManifest));
+    const path = `${core}/configmaps`;
+    const result = await run(['native', '--', 'create', `--raw=${path}?dryRun=All`, '-f', passthroughFile]);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.deepEqual(effects.map(({ method, path, dryRun }) => ({ method, path, dryRun })), [{ method: 'POST', path, dryRun: true }]);
+    assert(!objects.has(`${path}/passthrough-created`));
+  });
+  await test('passthrough-write-overridden-patch-file', async () => {
+    const patchFile = join(directory, 'passthrough-patch.json');
+    writeFileSync(patchFile, JSON.stringify({ data: { value: 'after' } }));
+    const result = await run(['native', '--', 'patch', 'configmap', 'selected', '-n', ns, '--type=merge', '--patch-file=-', '--patch-file', patchFile, '-v5']);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.equal(objects.get(`${core}/configmaps/selected`)!.data.value, 'after');
+  });
+  await test('passthrough-write-literal-env-file', async () => {
+    writeFileSync(join(directory, '-'), 'VALUE=from-file\n');
+    const result = await run(['native', '--', 'create', 'configmap', 'from-env', '-n', ns, '--from-env-file=-', '--dry-run=client', '-oname'], cli, directory);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.equal(result.stdout.trim(), 'configmap/from-env');
+    assert.equal(effects.length, 0);
+  });
   for (const [name, args, error, message] of [
     ['escaped-token-route', ['create', `--raw=${core}/serviceaccounts/x/%74oken`, '-f', passthroughFile], 'EFFECT_UNCLASSIFIED', /unambiguous/],
     ['escaped-secret-route', ['create', `--raw=${core}/s%65crets`, '-f', passthroughFile], 'EFFECT_UNCLASSIFIED', /unambiguous/],
+    ['raw-secret-fragment', ['create', `--raw=${core}/secrets#fragment`, '-f', passthroughFile], 'EFFECT_UNCLASSIFIED', /unambiguous/],
+    ['raw-non-resource', ['create', '--raw=/version', '-f', passthroughFile], 'EFFECT_UNCLASSIFIED', /versioned Kubernetes resource/],
+    ['raw-discovery-route', ['delete', '--raw=/apis/apps/v1/'], 'EFFECT_UNCLASSIFIED', /versioned Kubernetes resource/],
+    ['raw-create-dry-run-flag', ['create', `--raw=${core}/configmaps`, '-f', passthroughFile, '--dry-run=server'], 'USAGE', /dryRun=All/],
+    ['raw-replace-dry-run-flag', ['replace', `--raw=${core}/configmaps/selected`, '-f', passthroughFile, '--dry-run=client'], 'USAGE', /dryRun=All/],
+    ['raw-delete-dry-run-flag', ['delete', `--raw=${core}/configmaps/selected`, '--dry-run=server'], 'USAGE', /dryRun=All/],
     ['secret-json-output', ['patch', 'secret', 'selected', '-n', ns, '--type=merge', '-p', '{}', '-ojson'], 'USAGE', /--output=name/],
+    ['short-verbosity', ['patch', 'secret', 'selected', '-n', ns, '--type=merge', '-p', '{}', '-oname', '-v6'], 'USAGE', /verbosity/],
+    ['long-verbosity', ['patch', 'secret', 'selected', '-n', ns, '--type=merge', '-p', '{}', '--v=8'], 'USAGE', /verbosity/],
+    ['module-verbosity', ['patch', 'secret', 'selected', '-n', ns, '--type=merge', '-p', '{}', '--vmodule=request=8'], 'USAGE', /verbosity/],
     ['resolve-env', ['set', 'env', 'deployment/selected', '-n', ns, '--list', '--resolve'], 'USAGE', /--resolve/],
+    ['annotate-list', ['annotate', 'secret', 'selected', '-n', ns, '--list'], 'USAGE', /--list/],
+    ['label-list', ['label', 'configmap', 'selected', '-n', ns, '--list=true'], 'USAGE', /--list/],
+    ['set-env-list', ['set', 'env', 'deployment/selected', '-n', ns, '--list'], 'USAGE', /--list/],
     ['stdin-file', ['apply', '-f', '-'], 'USAGE', /write the input to a file/i],
     ['stdin-raw', ['create', `--raw=${core}/configmaps`, '-f-'], 'USAGE', /write the input to a file/i],
     ['stdin-patch-file', ['patch', 'configmap', 'selected', '--patch-file=-'], 'USAGE', /write the input to a file/i],

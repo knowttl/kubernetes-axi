@@ -153,10 +153,8 @@ export function parse(args: string[], session = false): Invocation {
     if (value === undefined || (!flag.noOpt && value.startsWith('--'))) throw new Failure('USAGE', `--${flag.name} requires a ${flag.type} value.`, 2);
     if (flag.type === 'bool' && !/^(true|false|1|0|t|f|TRUE|FALSE|True|False|T|F)$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires a boolean.`, 2);
     if (/^u?int(32|64)?$/.test(flag.type) && !/^-?\d+$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires an integer.`, 2);
-    if (native && !session && !workflow && flag.effect === 'fileRead' && flag.name !== 'template') {
-      const paths = flag.type === 'stringSlice'
-        ? Array.from(value.matchAll(/(?:^|,|\n)("(?:[^"]|"")*"|[^",\r\n]*)(?=,|\r?\n|$)/g), match => match[1]!.replace(/^"|"$/g, ''))
-        : [value];
+    if (native && !session && !workflow && ['filename', 'from-file'].includes(flag.name)) {
+      const paths = Array.from(value.matchAll(/(?:^|,|\n)("(?:[^"]|"")*"|[^",\r\n]*)(?=,|\r?\n|$)/g), match => match[1]!.replace(/^"|"$/g, ''));
       stdinInput ||= paths.some(path => path === '-' || flag.name === 'from-file' && /^[^=]+=-$/.test(path));
     }
     if (command.path === 'set env' && flag.name === 'env' && value === '-') stdinInput = true;
@@ -179,6 +177,7 @@ export function parse(args: string[], session = false): Invocation {
     if (['exec', 'attach'].includes(command.path) && flags.has('request-timeout') && flags.get('request-timeout') !== requestTimeout) throw new Failure('USAGE', `--request-timeout must be ${requestTimeout} for ${session ? 'hosted' : 'standalone'} exec/attach; omit it to use the supported execution bound.`, 2);
     const guarded = ['exec', 'attach', 'create token', ...(session ? ['port-forward'] : [])].includes(command.path);
     if (flags.has('raw')) {
+      if (directWrite && flags.has('dry-run')) throw new Failure('USAGE', 'Use dryRun=All in the raw route query for server validation. Omit --dry-run with --raw.', 2);
       const effect = routeEffect(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
       if (effect !== 'read') {
         if (directWrite) refuseReadOnly();
@@ -198,7 +197,10 @@ export function parse(args: string[], session = false): Invocation {
     if (directWrite) {
       if (flags.has('output') && flags.get('output') !== 'name') throw new Failure('USAGE', 'Native passthrough writes support only --output=name or default output.', 2);
       if (command.path === 'set env' && flags.get('resolve') === 'true') throw new Failure('USAGE', '--resolve is unavailable for native set env.', 2);
-      if (stdinInput || command.path === 'set env' && positionals.includes('-')) throw new Failure('USAGE', 'Write the input to a file and pass its path. Native passthrough writes do not read stdin.', 2);
+      if (flags.get('list') === 'true') throw new Failure('USAGE', '--list is unavailable for native passthrough writes.', 2);
+      const moduleLevels = (flags.get('vmodule') ?? '').split(',').map(entry => Number(entry.split('=')[1]));
+      if (Number(flags.get('v')) >= 6 || moduleLevels.some(level => level >= 6)) throw new Failure('USAGE', 'Use verbosity levels below 6 for native passthrough writes (--v and --vmodule).', 2);
+      if (stdinInput || flags.get('patch-file') === '-' || command.path === 'set env' && positionals.includes('-')) throw new Failure('USAGE', 'Write the input to a file and pass its path. Native passthrough writes do not read stdin.', 2);
     }
     for (const flag of command.flags) {
       if (!session && flag.effect === 'stream' && (flags.get(flag.name) ?? flag.default) !== 'false') throw new Failure('USAGE', `--${flag.name} must be false in standalone mode. ${executionLimit}`, 2);

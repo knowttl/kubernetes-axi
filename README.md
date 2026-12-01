@@ -101,9 +101,11 @@ kubernetes-axi --profile <name> native -- create --raw=/api/v1/namespaces/<names
 
 - `native --` sends cluster writes, including `--raw` writes, directly without preparation, preview, confirmation or a journal.
   The method, route and body reach the API as kubectl builds them.
-- Write inputs such as `-f`, `--patch-file`, `--from-file`, `--dry-run`, `--force` and `--server-side` are accepted for these writes.
+- Write inputs such as `-f`, `--patch-file`, `--from-file`, `--force` and `--server-side` are accepted for these writes.
   Write file inputs to disk and pass their paths.
   Use default output or `--output=name`.
+  Use `--dry-run` with ordinary write commands.
+  For raw writes, use `dryRun=All` in the route query for server validation.
 - They run unless `KUBERNETES_AXI_READ_ONLY` is explicitly `true` or `1`; unset, `false` and `0` all allow them.
 - Credential and server overrides, impersonation, TLS bypass, local program execution, Secret output and raw execution, token or proxy routes keep their refusals.
 - Hosted byte sessions keep the guarded workflow for mutations.

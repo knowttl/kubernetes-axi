@@ -158,8 +158,8 @@ const cases: { case: string; outcome: string }[] = [];
 const artiumArgument = process.argv.indexOf('--artium');
 const selectedArtium = artiumArgument >= 0 ? resolve(process.argv[artiumArgument + 1]!) : undefined;
 const taskArgument = process.argv.indexOf('--task');
-const run = async (args: string[], executable = cli): Promise<{ code: number; stdout: string; stderr: string }> => {
-  try { const result = await execute('node', [executable, ...args], { env: environment, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }); return { code: 0, ...result }; }
+const run = async (args: string[], executable = cli, cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> => {
+  try { const result = await execute('node', [executable, ...args], { cwd, env: environment, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }); return { code: 0, ...result }; }
   catch (error) { const result = error as { code: number; stdout: string; stderr: string }; return { code: result.code, stdout: result.stdout, stderr: result.stderr }; }
 };
 const check = async (id: string, test: () => Promise<void>): Promise<void> => {
