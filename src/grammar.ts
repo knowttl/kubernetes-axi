@@ -183,7 +183,7 @@ export function parse(args: string[], session = false): Invocation {
           : 'Use dryRun=All in the raw route query for server validation. Omit --dry-run with --raw.', 2);
         if (flags.has('output')) throw new Failure('USAGE', 'Omit --output with --raw on native writes.', 2);
         if (command.path === 'delete' && (positionals.length || ['selector', 'field-selector', 'all', 'all-namespaces', 'namespace', 'grace-period', 'cascade', 'force', 'now'].some(name => flags.has(name)))) {
-          throw new Failure('USAGE', 'Raw DELETE takes targets from the route. Use labelSelector or fieldSelector in the query and set deletion options in the DeleteOptions body.', 2);
+          throw new Failure('USAGE', 'Raw DELETE takes targets from the route. Use labelSelector or fieldSelector in the query only for collection DELETEs. Named DELETEs ignore selectors. Set deletion options in the DeleteOptions body.', 2);
         }
       }
       const { effect, resource } = classifyRoute(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);

@@ -440,13 +440,15 @@ export async function checkMutations({ run, check, environment, directory, reque
     ['force', '--force'],
     ['now', '--now'],
     ['positional-targets', 'configmap', 'selected'],
-  ] as const) await test(`passthrough-write-refused:raw-delete-${name}`, async () => {
+  ] as const) for (const [scope, path] of [['collection', `${core}/configmaps`], ['named', `${core}/configmaps/selected`]] as const) await test(`passthrough-write-refused:raw-delete-${name}:${scope}`, async () => {
     delete environment.KUBERNETES_AXI_READ_ONLY;
-    const result = await run(['native', '--', 'delete', `--raw=${core}/configmaps`, ...args]);
+    const result = await run(['native', '--', 'delete', `--raw=${path}`, ...args]);
     assert.equal(result.code, 2);
     const failure = (decode(result.stdout) as { error: { code: string; message: string } }).error;
     assert.equal(failure.code, 'USAGE');
-    assert.match(failure.message, /labelSelector or fieldSelector in the query .* DeleteOptions body/);
+    assert.match(failure.message, /labelSelector or fieldSelector in the query only for collection DELETEs/);
+    assert.match(failure.message, /Named DELETEs ignore selectors/);
+    assert.match(failure.message, /DeleteOptions body/);
     assert.equal(requests.length, 0);
     assert.equal(effects.length, 0);
   });
