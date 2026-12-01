@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { Failure } from './errors.js';
 import { metadataSha256, executionLimit } from './metadata-pin.js';
-import { routeEffect } from './route-policy.js';
+import { classifyRoute } from './route-policy.js';
 
 export interface Flag { name: string; short: string; type: string; default: string; noOpt: string; usage: string; effect: string }
 export const boundedRequestTimeout = '5s';
@@ -153,9 +153,9 @@ export function parse(args: string[], session = false): Invocation {
     if (value === undefined || (!flag.noOpt && value.startsWith('--'))) throw new Failure('USAGE', `--${flag.name} requires a ${flag.type} value.`, 2);
     if (flag.type === 'bool' && !/^(true|false|1|0|t|f|TRUE|FALSE|True|False|T|F)$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires a boolean.`, 2);
     if (/^u?int(32|64)?$/.test(flag.type) && !/^-?\d+$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires an integer.`, 2);
-    if (native && !session && !workflow && ['filename', 'from-file'].includes(flag.name)) {
+    if (native && !session && !workflow && flag.name === 'filename') {
       const paths = Array.from(value.matchAll(/(?:^|,|\n)("(?:[^"]|"")*"|[^",\r\n]*)(?=,|\r?\n|$)/g), match => match[1]!.replace(/^"|"$/g, ''));
-      stdinInput ||= paths.some(path => path === '-' || flag.name === 'from-file' && /^[^=]+=-$/.test(path));
+      stdinInput ||= paths.includes('-');
     }
     if (command.path === 'set env' && flag.name === 'env' && value === '-') stdinInput = true;
     if (session && (flag.effect === 'fileRead' || flag.name === 'kustomize')) {
@@ -178,13 +178,13 @@ export function parse(args: string[], session = false): Invocation {
     const guarded = ['exec', 'attach', 'create token', ...(session ? ['port-forward'] : [])].includes(command.path);
     if (flags.has('raw')) {
       if (directWrite && flags.has('dry-run')) throw new Failure('USAGE', 'Use dryRun=All in the raw route query for server validation. Omit --dry-run with --raw.', 2);
-      const effect = routeEffect(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
+      const { effect, resource } = classifyRoute(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
       if (effect !== 'read') {
         if (directWrite) refuseReadOnly();
         else requireWrites();
       }
       if (!['read', 'clusterWrite'].includes(effect)) throw new Failure('CAPABILITY_UNAVAILABLE', `Raw ${effect} routes require the corresponding explicit guarded command.`);
-      if (/\/secrets(?:\/|\?|$)/.test(flags.get('raw')!)) throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata.');
+      if (resource === 'secrets') throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata.');
     }
     if (guarded) {
       requireWrites();
@@ -196,11 +196,10 @@ export function parse(args: string[], session = false): Invocation {
     if (command.compatibilityLimit) throw new Failure('NOT_YET_SUPPORTED_STAGED', command.compatibilityLimit);
     if (directWrite) {
       if (flags.has('output') && flags.get('output') !== 'name') throw new Failure('USAGE', 'Native passthrough writes support only --output=name or default output.', 2);
-      if (command.path === 'set env' && flags.get('resolve') === 'true') throw new Failure('USAGE', '--resolve is unavailable for native set env.', 2);
       if (flags.get('list') === 'true') throw new Failure('USAGE', '--list is unavailable for native passthrough writes.', 2);
       const moduleLevels = (flags.get('vmodule') ?? '').split(',').map(entry => Number(entry.split('=')[1]));
       if (Number(flags.get('v')) >= 6 || moduleLevels.some(level => level >= 6)) throw new Failure('USAGE', 'Use verbosity levels below 6 for native passthrough writes (--v and --vmodule).', 2);
-      if (stdinInput || flags.get('patch-file') === '-' || command.path === 'set env' && positionals.includes('-')) throw new Failure('USAGE', 'Write the input to a file and pass its path. Native passthrough writes do not read stdin.', 2);
+      if (stdinInput || command.path === 'set env' && positionals.includes('-')) throw new Failure('USAGE', 'Write the input to a file and pass its path. Native passthrough writes do not read stdin.', 2);
     }
     for (const flag of command.flags) {
       if (!session && flag.effect === 'stream' && (flags.get(flag.name) ?? flag.default) !== 'false') throw new Failure('USAGE', `--${flag.name} must be false in standalone mode. ${executionLimit}`, 2);
