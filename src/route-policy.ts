@@ -1,7 +1,7 @@
 import { Failure } from './errors.js';
 
 export function routeEffect(method: string, path: string): 'read' | 'clusterWrite' | 'execution' | 'connection' | 'credentials' {
-  if (!path.startsWith('/') || /\.\.|\/\/|%2f|%2e|%5c|\\/i.test(path)) throw new Failure('EFFECT_UNCLASSIFIED', 'Use an unambiguous absolute Kubernetes API route.');
+  if (!path.startsWith('/') || path.split('?', 1)[0]!.includes('%') || /\.\.|\/\/|%2f|%2e|%5c|\\/i.test(path)) throw new Failure('EFFECT_UNCLASSIFIED', 'Use an unambiguous absolute Kubernetes API route.');
   const url = new URL(path, 'http://local');
   const api = /^\/(?:api\/v[0-9]+|apis\/[a-z0-9.-]+\/v[0-9]+(?:(?:alpha|beta)[0-9]+)?)(?:\/(.*))?$/.exec(url.pathname);
   const segments = api?.[1]?.split('/') ?? [];

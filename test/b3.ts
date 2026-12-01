@@ -16,7 +16,7 @@ const widgets = `/apis/synthetic.example/v1beta1/namespaces/${ns}/widgets`;
 const resource = (name: string, kind: string, namespaced: boolean, shortNames: string[] = []) => ({ name, singularName: kind.toLowerCase(), kind, namespaced, shortNames, verbs: ['get', 'list', 'create', 'update', 'patch', 'delete', 'deletecollection'] });
 const discovery = (groupVersion: string, resources: object[]) => ({ kind: 'APIResourceList', apiVersion: 'v1', groupVersion, resources });
 const objects = new Map<string, ObjectBody>();
-const effects: { method: string; path: string; body: any; wire: string; dryRun: boolean }[] = [];
+export const effects: { method: string; path: string; body: any; wire: string; dryRun: boolean; authorization: string | undefined }[] = [];
 let mode = '';
 let revision = 1;
 const doc = (apiVersion: string, kind: string, name: string, namespace?: string, extra: object = {}): ObjectBody => ({ apiVersion, kind,
@@ -82,7 +82,7 @@ export function mutationFixture(request: IncomingMessage, response: ServerRespon
     void (async () => {
       const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const body = JSON.parse(Buffer.concat(chunks).toString());
-      effects.push({ method: request.method!, path, body, wire: Buffer.concat(chunks).toString(), dryRun: false });
+      effects.push({ method: request.method!, path, body, wire: Buffer.concat(chunks).toString(), dryRun: false, authorization: request.headers.authorization });
       if (mode === 'review-denied') return status('Forbidden', 403);
       send({ ...body, status: review[2] === 'selfsubjectreviews' ? { userInfo: { username: 'synthetic-identity', groups: ['synthetic'] } } : review[2] === 'selfsubjectrulesreviews' ? { resourceRules: [], nonResourceRules: [], incomplete: true, evaluationError: 'synthetic partial rules' } : { allowed: mode !== 'access-denied', denied: mode === 'access-denied', reason: 'synthetic explicit review' } });
     })(); return true;
@@ -119,7 +119,7 @@ export function mutationFixture(request: IncomingMessage, response: ServerRespon
       return send({ kind: listing[1] + 'List', apiVersion: listing[0], metadata: { resourceVersion: 'list-version' }, items });
     }
     const dryRun = url.searchParams.get('dryRun') === 'All' || body.dryRun?.includes('All') || body.deleteOptions?.dryRun?.includes('All') || false;
-    effects.push({ method: request.method!, path, body, wire: Buffer.concat(chunks).toString(), dryRun });
+    effects.push({ method: request.method!, path, body, wire: Buffer.concat(chunks).toString(), dryRun, authorization: request.headers.authorization });
     if (mode === 'conflict') return status('Conflict', 409);
     if (mode === 'partial-bulk' && request.method === 'DELETE' && effects.filter(effect => effect.method === 'DELETE').length === 2) return status('Forbidden', 403);
     if (path.endsWith('/eviction') && (mode === 'deny-eviction' || mode === 'partial-drain' && effects.filter(effect => effect.path.endsWith('/eviction')).length === 2)) return status('Forbidden', 403);
@@ -243,7 +243,7 @@ export async function checkMutations({ run, check, environment, directory, reque
   const passthroughFile = join(directory, 'passthrough-configmap.json');
   const passthroughWrites = [
     ['patch', ['patch', 'configmap', 'selected', '-n', ns, '--type=merge', '-p', '{"data":{"value":"after"}}'], 'PATCH', `${core}/configmaps/selected`, { data: { value: 'after' } }],
-    ['raw-create', ['create', `--raw=${core}/configmaps`, '-f', passthroughFile], 'POST', `${core}/configmaps`, passthroughManifest],
+    ['raw-create', ['create', `--raw=${core}/configmaps?fieldManager=axi%2Dtest`, '-f', passthroughFile], 'POST', `${core}/configmaps`, passthroughManifest],
     ['delete', ['delete', 'configmap', 'selected', '-n', ns, '--wait=false'], 'DELETE', `${core}/configmaps/selected`, undefined],
     ['debug', ['debug', 'pod-a', '-n', ns, '--image=synthetic:debug', '--container=debugger', '--attach=false', '--', 'true'], 'PATCH', `${core}/pods/pod-a/ephemeralcontainers`, undefined],
   ] as const;
@@ -260,6 +260,37 @@ export async function checkMutations({ run, check, environment, directory, reque
     if (name === 'delete') assert(!objects.has(path));
     if (name === 'debug') assert.equal(objects.get(`${core}/pods/pod-a`)!.spec.ephemeralContainers.at(-1).name, 'debugger');
     assert.deepEqual(objects.get(`${core}/configmaps/decoy`), decoy);
+  });
+  await test('passthrough-write-name-output', async () => {
+    const result = await run(['native', '--', ...passthroughWrites[0][1], '-oname']);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.equal(result.stdout.trim(), 'configmap/selected');
+    assert.equal(objects.get(`${core}/configmaps/selected`)!.data.value, 'after');
+  });
+  for (const [name, args, error, message] of [
+    ['escaped-token-route', ['create', `--raw=${core}/serviceaccounts/x/%74oken`, '-f', passthroughFile], 'EFFECT_UNCLASSIFIED', /unambiguous/],
+    ['escaped-secret-route', ['create', `--raw=${core}/s%65crets`, '-f', passthroughFile], 'EFFECT_UNCLASSIFIED', /unambiguous/],
+    ['secret-json-output', ['patch', 'secret', 'selected', '-n', ns, '--type=merge', '-p', '{}', '-ojson'], 'USAGE', /--output=name/],
+    ['resolve-env', ['set', 'env', 'deployment/selected', '-n', ns, '--list', '--resolve'], 'USAGE', /--resolve/],
+    ['stdin-file', ['apply', '-f', '-'], 'USAGE', /write the input to a file/i],
+    ['stdin-raw', ['create', `--raw=${core}/configmaps`, '-f-'], 'USAGE', /write the input to a file/i],
+    ['stdin-patch-file', ['patch', 'configmap', 'selected', '--patch-file=-'], 'USAGE', /write the input to a file/i],
+    ['stdin-repeated-filename', ['apply', '--filename=first.yaml,"-"', '-f', 'second.yaml'], 'USAGE', /write the input to a file/i],
+    ['stdin-from-file', ['create', 'configmap', 'selected', '--from-file=key=-'], 'USAGE', /write the input to a file/i],
+    ['stdin-env-argument', ['set', 'env', 'deployment/selected', '-'], 'USAGE', /write the input to a file/i],
+    ['stdin-env-flag', ['set', 'env', 'deployment/selected', '--env=-', '--env=KEY=value'], 'USAGE', /write the input to a file/i],
+    ['template', ['create', 'configmap', 'selected', '--template=local.txt'], 'USAGE', /--template/],
+    ['attach-only-rm', ['run', 'selected', '--image=synthetic:v1', '--rm'], 'USAGE', /--rm/],
+  ] as const) await test(`passthrough-write-refused:${name}`, async () => {
+    writeFileSync(passthroughFile, JSON.stringify(passthroughManifest));
+    delete environment.KUBERNETES_AXI_READ_ONLY;
+    const result = await run(['native', '--', ...args]);
+    assert.notEqual(result.code, 0);
+    const failure = (decode(result.stdout) as { error: { code: string; message: string } }).error;
+    assert.equal(failure.code, error);
+    assert.match(failure.message, message);
+    assert.equal(requests.length, 0);
+    assert.equal(effects.length, 0);
   });
   for (const readOnly of ['true', '1', 'TRUE']) for (const [name, args] of passthroughWrites) await test(`passthrough-write-read-only:${readOnly}:${name}`, async () => {
     writeFileSync(passthroughFile, JSON.stringify(passthroughManifest));

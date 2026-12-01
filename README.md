@@ -102,6 +102,8 @@ kubernetes-axi --profile <name> native -- create --raw=/api/v1/namespaces/<names
 - `native --` sends cluster writes, including `--raw` writes, directly without preparation, preview, confirmation or a journal.
   The method, route and body reach the API as kubectl builds them.
 - Write inputs such as `-f`, `--patch-file`, `--from-file`, `--dry-run`, `--force` and `--server-side` are accepted for these writes.
+  Write file inputs to disk and pass their paths.
+  Use default output or `--output=name`.
 - They run unless `KUBERNETES_AXI_READ_ONLY` is explicitly `true` or `1`; unset, `false` and `0` all allow them.
 - Credential and server overrides, impersonation, TLS bypass, local program execution, Secret output and raw execution, token or proxy routes keep their refusals.
 - Hosted byte sessions keep the guarded workflow for mutations.
@@ -147,7 +149,7 @@ Generated grammar:
   A repeated confirmation never replays a mutation.
 - Conflicts and transport failures return a failure with the method, route, upstream status where available and a reconciliation read of the target.
   Partial operations stay failures and keep results for completed requests; prepare a fresh request for the rest.
-- Bulk deletion also needs `KUBERNETES_AXI_COLLECTION_DELETE=true`, at most 100 frozen objects and the API's `deletecollection` permission.
+- Guarded bulk deletion also needs `KUBERNETES_AXI_COLLECTION_DELETE=true`, at most 100 frozen objects and the API's `deletecollection` permission.
 - `server-dry-run` is an explicit `dryRun=All` API operation that never issues a confirmation.
 - Token issuance (`create token`) additionally needs `KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true`, a duration of at most one hour and a private inherited pipe passed as `--credential-fd <fd>` to `confirm`.
   The token is delivered once and never stored.
@@ -214,7 +216,7 @@ kubernetes-axi --native-config /absolute/kubeconfig --trust-exec get pods
   The preview's confirmation hint includes the selected context; choosing another context cannot retarget the prepared request.
 - Credential helpers need explicit `--trust-exec`.
   Helper identities can read and run native passthrough writes but cannot use `prepare`, `confirm` or `server-dry-run`; they fail with `AUTH_HELPER_MUTATION_UNAVAILABLE`.
-  Use a static token or client certificate for mutations.
+  Use a static token or client certificate for guarded mutations.
   Tracked in [issue #19](https://github.com/knowttl/kubernetes-axi/issues/19).
 - Native configuration edits need a single explicit source path selected with `--native-config /absolute/kubeconfig`; `ambient` is refused for native `config` operations.
   These edits run directly through `native -- config <command>`, without prepare, preview or confirm, and make no cluster API requests.
@@ -280,7 +282,7 @@ Environment variables:
 | `KUBERNETES_AXI_CLIENT_CERTIFICATE`, `KUBERNETES_AXI_PRIVATE_KEY` | Certificate profile, used instead of the token. |
 | `KUBERNETES_AXI_NAMESPACE` | Optional default namespace. |
 | `KUBERNETES_AXI_READ_ONLY` | `true` refuses native passthrough writes; `false` enables guarded writes; see [Native identity](#native-identity) for local configuration edits. |
-| `KUBERNETES_AXI_COLLECTION_DELETE` | `true` allows bulk deletion. |
+| `KUBERNETES_AXI_COLLECTION_DELETE` | `true` allows guarded bulk deletion. |
 | `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` | `true` allows token issuance. |
 
 A partial environment profile fails rather than borrowing fields from the file.
@@ -365,7 +367,7 @@ Native diagnostics preserve repeated discovery output and the upstream exit stat
 Endpoint and identity information can remain in explicitly requested native output.
 Existing refusal codes and exit statuses remain compatible: watch/follow requests use usage refusals, while standalone port forwarding uses the historical `LOCAL_TERMINAL_REQUIRED` capability refusal even in a real terminal.
 Interactive execution and local program execution remain refused before effects.
-Explicit multiple-name deletion, like selector-based collection deletion, requires `KUBERNETES_AXI_COLLECTION_DELETE=true` and confirmation of the frozen targets.
+In the guarded workflow, explicit multiple-name deletion and selector-based collection deletion require `KUBERNETES_AXI_COLLECTION_DELETE=true` and confirmation of the frozen targets.
 
 ## Limitations
 

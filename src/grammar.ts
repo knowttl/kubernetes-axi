@@ -116,6 +116,7 @@ export function parse(args: string[], session = false): Invocation {
   const flags = new Map<string, string>();
   const tokens = [...argv];
   let ended = false;
+  let stdinInput = false;
   for (let index = 0; index < tokens.length; index++) {
     const arg = tokens[index]!;
     if (arg === '--') { ended = true; continue; }
@@ -152,6 +153,13 @@ export function parse(args: string[], session = false): Invocation {
     if (value === undefined || (!flag.noOpt && value.startsWith('--'))) throw new Failure('USAGE', `--${flag.name} requires a ${flag.type} value.`, 2);
     if (flag.type === 'bool' && !/^(true|false|1|0|t|f|TRUE|FALSE|True|False|T|F)$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires a boolean.`, 2);
     if (/^u?int(32|64)?$/.test(flag.type) && !/^-?\d+$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires an integer.`, 2);
+    if (native && !session && !workflow && flag.effect === 'fileRead' && flag.name !== 'template') {
+      const paths = flag.type === 'stringSlice'
+        ? Array.from(value.matchAll(/(?:^|,|\n)("(?:[^"]|"")*"|[^",\r\n]*)(?=,|\r?\n|$)/g), match => match[1]!.replace(/^"|"$/g, ''))
+        : [value];
+      stdinInput ||= paths.some(path => path === '-' || flag.name === 'from-file' && /^[^=]+=-$/.test(path));
+    }
+    if (command.path === 'set env' && flag.name === 'env' && value === '-') stdinInput = true;
     if (session && (flag.effect === 'fileRead' || flag.name === 'kustomize')) {
       const workspace = join(process.env.TMPDIR ?? '', 'workspace');
       for (const path of value.split(',')) {
@@ -187,6 +195,11 @@ export function parse(args: string[], session = false): Invocation {
     if (native && ['get', 'describe'].includes(command.path) && positionals.some((value, index) => (index === 0 || value.includes('/')) && value.split(',').some(resource => /^secrets?(?:$|[/.])/i.test(resource)))) throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata; public native Secret output is unavailable.');
     if (own.nativeConfig && ['config set', 'config set-credentials', 'config view'].includes(command.path)) throw new Failure('USAGE', 'Raw native credential inspection and credential argv writes are unavailable.', 2);
     if (command.compatibilityLimit) throw new Failure('NOT_YET_SUPPORTED_STAGED', command.compatibilityLimit);
+    if (directWrite) {
+      if (flags.has('output') && flags.get('output') !== 'name') throw new Failure('USAGE', 'Native passthrough writes support only --output=name or default output.', 2);
+      if (command.path === 'set env' && flags.get('resolve') === 'true') throw new Failure('USAGE', '--resolve is unavailable for native set env.', 2);
+      if (stdinInput || command.path === 'set env' && positionals.includes('-')) throw new Failure('USAGE', 'Write the input to a file and pass its path. Native passthrough writes do not read stdin.', 2);
+    }
     for (const flag of command.flags) {
       if (!session && flag.effect === 'stream' && (flags.get(flag.name) ?? flag.default) !== 'false') throw new Failure('USAGE', `--${flag.name} must be false in standalone mode. ${executionLimit}`, 2);
     }
@@ -195,7 +208,7 @@ export function parse(args: string[], session = false): Invocation {
       const flag = command.flags.find(flag => flag.name === name)!;
       if (!flag.effect) throw new Failure('EFFECT_UNCLASSIFIED', 'The flag has no reviewed effect classification.');
       if (flag.effect === 'stream') continue;
-      const writeInput = directWrite && ['fileRead', 'clusterWrite'].includes(flag.effect) || workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
+      const writeInput = directWrite && ['fileRead', 'clusterWrite'].includes(flag.effect) && !['template', 'rm'].includes(name) || workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
       const boundedExecution = (guarded || command.path === 'debug') && ['stdin', 'tty', 'attach'].includes(name) && (flags.get(name) === 'false' || session && name === 'stdin');
       const raw = name === 'raw' && (command.path === 'get' || (Boolean(workflow) || directWrite) && command.effect === 'clusterWrite');
       if (!(own.nativeConfig && flag.name === 'context') && !raw && !writeInput && !boundedExecution && !['argument', 'presentation'].includes(flag.effect)) throw new Failure('USAGE', `--${flag.name} is unavailable under the isolated bounded-read policy (${flag.effect}).`, 2);

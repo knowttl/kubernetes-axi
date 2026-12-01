@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { decode } from '@toon-format/toon';
-import { mutationFixture, checkMutations } from './b3.ts';
+import { mutationFixture, checkMutations, effects as mutationEffects } from './b3.ts';
 import { remoteFixture, checkRemote, executionToken } from './remote.ts';
 import { checkB4Host } from './b4.ts';
 import type { Socket } from 'node:net';
@@ -478,12 +478,17 @@ try {
     writeFileSync(counter, '0');
     delete environment.KUBERNETES_AXI_READ_ONLY;
     const before = identities.length;
+    const beforeMutations = mutationEffects.length;
     try {
       const manifest = join(directory, 'helper-direct.json');
-      writeFileSync(manifest, JSON.stringify({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'helper-direct', namespace: 'synthetic-b3' }, data: { value: 'after' } }));
-      const result = await run(['--native-config', nativeFile, '--trust-exec', 'native', '--', 'create', '--raw=/api/v1/namespaces/synthetic-b3/configmaps', '-f', manifest]);
+      const body = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'helper-direct', namespace: 'synthetic-b3' }, data: { value: 'after' } };
+      const path = '/api/v1/namespaces/synthetic-b3/configmaps';
+      writeFileSync(manifest, JSON.stringify(body));
+      const result = await run(['--native-config', nativeFile, '--trust-exec', 'native', '--', 'create', `--raw=${path}`, '-f', manifest]);
       assert.equal(result.code, 0, result.stdout + result.stderr);
-      assert(requests.some(path => new URL(path, 'https://local').pathname === '/api/v1/namespaces/synthetic-b3/configmaps'));
+      const writes = mutationEffects.slice(beforeMutations);
+      assert.deepEqual(writes.map(({ method, path, body }) => ({ method, path, body })), [{ method: 'POST', path, body }]);
+      assert(helperTokens.some(token => writes[0]!.authorization === `Bearer ${token}`));
       assert(identities.slice(before).every(identity => helperTokens.some(token => identity === `Bearer ${token}`)));
       assert.notEqual(readFileSync(counter, 'utf8'), '0');
     } finally { writeFileSync(nativeFile, original); environment.KUBERNETES_AXI_READ_ONLY = 'true'; }

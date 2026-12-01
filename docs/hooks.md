@@ -11,7 +11,7 @@ Explicitly enable KUBERNETES_AXI_READ_ONLY=false, then use prepare -- <mutation>
 Native configuration edits require one explicit source file; follow https://github.com/knowttl/kubernetes-axi#native-identity for the local-write policy.
 Preparation reads exact targets; local preview makes no API calls.
 Confirmation is one-shot and refuses stale or changed targets.
-Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.
+Guarded bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.
 Use server-dry-run -- <mutation> for explicit API validation without persistence.
 Exec and attach require preparation and confirmation.
 In 0.1.x, interactive exec/attach/debug and standalone watch, follow and port-forward are refused before effects.
