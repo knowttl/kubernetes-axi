@@ -1,6 +1,7 @@
 # kubernetes-axi
 
-Agent-facing Kubernetes CLI that runs a pinned kubectl with an isolated identity, with cluster writes disabled by default.
+Agent-facing Kubernetes CLI that runs a pinned kubectl with an isolated identity.
+The `native --` passthrough sends writes as freely as reads, and the guarded prepare and confirm writes are disabled by default.
 
 [Why](#why-this-exists) | [Quickstart](#quickstart) | [Use with your agent](#use-with-your-agent) | [Commands](#commands) | [Safety](#safety) | [Configuration](#configuration) | [Output](#output-and-exit-codes) | [Limitations](#limitations) | [Development](#development) | [Security](#security) | [License](#license)
 
@@ -9,7 +10,8 @@ Agent-facing Kubernetes CLI that runs a pinned kubectl with an isolated identity
 Raw kubectl output is unbounded, mixes credentials from the developer's kubeconfig into every call and can change a cluster in one step.
 kubernetes-axi returns bounded, token-efficient TOON with provenance fields (`complete`, `truncated`, `continue`) so an agent knows when a result is partial.
 Each call runs the pinned kubectl v1.32.2 with a private kubeconfig built from a selected profile, never from ambient developer settings.
-Cluster writes are off by default and need an explicit switch plus a prepare, preview and confirm workflow.
+Native passthrough writes are sent directly unless an operator sets `KUBERNETES_AXI_READ_ONLY=true`.
+Guarded writes are off by default and need an explicit switch plus a prepare, preview and confirm workflow.
 
 ## Quickstart
 
@@ -89,7 +91,22 @@ Reads:
   Its stdout, stderr and exit status are kept after redaction, with the same time and byte bounds.
 - `--profile` before `native --` selects an AXI identity; upstream `--profile` after the delimiter is refused as profiling output.
 
-Cluster writes and operations (all require `KUBERNETES_AXI_READ_ONLY=false`):
+Native passthrough writes:
+
+```text
+kubernetes-axi --profile <name> native -- patch deployment <name> --type=merge -p '{"spec":{"replicas":3}}'
+kubernetes-axi --profile <name> native -- delete pod <name> -n <namespace>
+kubernetes-axi --profile <name> native -- create --raw=/api/v1/namespaces/<namespace>/configmaps -f <file>
+```
+
+- `native --` sends cluster writes, including `--raw` writes, directly without preparation, preview, confirmation or a journal.
+  The method, route and body reach the API as kubectl builds them.
+- Write inputs such as `-f`, `--patch-file`, `--from-file`, `--dry-run`, `--force` and `--server-side` are accepted for these writes.
+- They run unless `KUBERNETES_AXI_READ_ONLY` is explicitly `true` or `1`; unset, `false` and `0` all allow them.
+- Credential and server overrides, impersonation, TLS bypass, local program execution, Secret output and raw execution, token or proxy routes keep their refusals.
+- Hosted byte sessions keep the guarded workflow for mutations.
+
+Guarded cluster writes and operations (all require `KUBERNETES_AXI_READ_ONLY=false`):
 
 ```text
 kubernetes-axi --profile <name> prepare -- <mutation>
@@ -114,7 +131,8 @@ Generated grammar:
 ## Safety
 
 - Reads are bounded: one page of at most 100 objects, no automatic continuation, a 15-second budget per read, at most 64 child invocations, a 5-second request timeout, a 10-second child limit and 4 MiB of retained output.
-- Cluster writes default off.
+- Guarded `prepare`, `confirm` and `server-dry-run` writes default off and need `KUBERNETES_AXI_READ_ONLY=false`.
+  Native passthrough writes are sent directly unless `KUBERNETES_AXI_READ_ONLY` is explicitly `true` or `1`.
   `KUBERNETES_AXI_READ_ONLY` accepts only `true`, `false`, `1` or `0`; see [Native identity](#native-identity) for the local configuration write policy.
 - `prepare` runs the pinned kubectl through a guarded channel, captures the exact operation sequence, freezes UIDs and resourceVersions, and never forwards mutations.
   The child gets a temporary loopback capability, not the upstream credentials.
@@ -143,7 +161,7 @@ Generated grammar:
 - Raw reads are classified by API subresource position, including nested proxy routes, legacy proxy/watch routes and query-based watches.
   Namespace and object names such as `token`, `proxy`, `portforward`, `exec`, `attach` and `watch` do not by themselves require special capabilities; ordinary reads and mutations keep their usual policy.
   Raw execution, token issuance and proxy connections cannot bypass their explicit capability boundaries.
-  Raw resource mutations still require preparation and confirmation.
+  Raw resource mutations run directly through `native --`, or through preparation and confirmation in the guarded workflow.
 - Secrets in text output are redacted, including literal, escaped, URI, form and base64 forms.
   Public native Secret reads are refused; `get secrets` returns metadata only.
 - Runtime digest checks refuse stale generated metadata before credential resolution or API calls.
@@ -163,8 +181,8 @@ Tool-managed sessions never read credential secrets from terminal prompts.
 Canonical streaming redaction is tracked in [issue #34](https://github.com/knowttl/kubernetes-axi/issues/34), and redesigned interactive exec/attach in [issue #35](https://github.com/knowttl/kubernetes-axi/issues/35).
 Existing hosted bounded/noninteractive byte sessions, watches, followed logs and forwarding retain their established behavior.
 
-`debug --attach=false` still prepares named create or ephemeral-container patches through the mutation policy.
-Helper-backed mutations and execution remain refused.
+`prepare -- debug --attach=false` still prepares named create or ephemeral-container patches through the mutation policy, while `native -- debug --attach=false` sends them directly.
+Helper-backed guarded mutations and execution remain refused.
 Native Windows support remains pending.
 
 Native `completion`, `options`, `plugin list` and `version --client=true` run offline without credentials.
@@ -195,7 +213,7 @@ kubernetes-axi --native-config /absolute/kubeconfig --trust-exec get pods
 - For a prepared mutation or execution using an explicit native context, confirm with `--context <original-context>` after the request key and digest.
   The preview's confirmation hint includes the selected context; choosing another context cannot retarget the prepared request.
 - Credential helpers need explicit `--trust-exec`.
-  Helper identities can read but cannot use `prepare`, `confirm` or `server-dry-run`; they fail with `AUTH_HELPER_MUTATION_UNAVAILABLE`.
+  Helper identities can read and run native passthrough writes but cannot use `prepare`, `confirm` or `server-dry-run`; they fail with `AUTH_HELPER_MUTATION_UNAVAILABLE`.
   Use a static token or client certificate for mutations.
   Tracked in [issue #19](https://github.com/knowttl/kubernetes-axi/issues/19).
 - Native configuration edits need a single explicit source path selected with `--native-config /absolute/kubeconfig`; `ambient` is refused for native `config` operations.
@@ -261,7 +279,7 @@ Environment variables:
 | `KUBERNETES_AXI_ORIGIN`, `KUBERNETES_AXI_AUTH`, `KUBERNETES_AXI_CERTIFICATE_AUTHORITY`, `KUBERNETES_AXI_TOKEN` | Token environment profile. |
 | `KUBERNETES_AXI_CLIENT_CERTIFICATE`, `KUBERNETES_AXI_PRIVATE_KEY` | Certificate profile, used instead of the token. |
 | `KUBERNETES_AXI_NAMESPACE` | Optional default namespace. |
-| `KUBERNETES_AXI_READ_ONLY` | `false` enables cluster writes; see [Native identity](#native-identity) for local configuration edits. |
+| `KUBERNETES_AXI_READ_ONLY` | `true` refuses native passthrough writes; `false` enables guarded writes; see [Native identity](#native-identity) for local configuration edits. |
 | `KUBERNETES_AXI_COLLECTION_DELETE` | `true` allows bulk deletion. |
 | `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` | `true` allows token issuance. |
 
@@ -281,7 +299,8 @@ The host must own and protect the Unix socket and enforce upstream HTTPS trust a
 The socket accepts ordinary HTTP requests with origin-form paths and the original cluster `Host` header, including its port.
 Static bearer tokens are sent through that socket.
 The host must scope its upstream trust to that original endpoint.
-kubectl reads use a temporary capability-protected loopback HTTP bridge to the socket; workflow HTTPS requests use it directly.
+kubectl reads and native passthrough writes use a temporary capability-protected loopback HTTP bridge to the socket; workflow HTTPS requests use it directly.
+The bridge forwards only GET for reads, and also POST, PUT, PATCH and DELETE for native passthrough writes.
 Redirects from the read bridge are refused so kubectl cannot leave the relay.
 Relay addresses do not enter the preparation and confirmation binding described in [Safety](#safety).
 

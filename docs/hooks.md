@@ -4,14 +4,16 @@ Read Kubernetes resources using isolated credentials and pinned kubectl v1.32.2.
 Use --profile <name> to select an AXI identity.
 Use native -- <kubectl arguments> for native output; native --profile is upstream profiling and is blocked because it writes files.
 Reads are bounded; inspect complete, truncated and continue before treating output as complete.
-Cluster writes default off.
+Native passthrough writes, such as native -- patch, native -- delete and native -- create --raw=<path> -f <file>, are sent directly without preview or confirmation.
+Only an explicit KUBERNETES_AXI_READ_ONLY=true or 1 refuses them.
+Guarded writes default off.
 Explicitly enable KUBERNETES_AXI_READ_ONLY=false, then use prepare -- <mutation>, preview <request-key>, and confirm <request-key> --digest <preview-digest>.
 Native configuration edits require one explicit source file; follow https://github.com/knowttl/kubernetes-axi#native-identity for the local-write policy.
 Preparation reads exact targets; local preview makes no API calls.
 Confirmation is one-shot and refuses stale or changed targets.
 Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.
 Use server-dry-run -- <mutation> for explicit API validation without persistence.
-Exec/attach and named debug mutations require preparation and confirmation.
+Exec and attach require preparation and confirmation.
 In 0.1.x, interactive exec/attach/debug and standalone watch, follow and port-forward are refused before effects.
 Supply credentials through config/profiles or secure references.
 Follow support at https://github.com/knowttl/kubernetes-axi/issues/34 and https://github.com/knowttl/kubernetes-axi/issues/35.

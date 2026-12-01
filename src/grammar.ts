@@ -164,6 +164,7 @@ export function parse(args: string[], session = false): Invocation {
   const help = flags.get('help') === 'true' || command.path === 'help';
   if (command.path === '' && positionals.length) throw new Failure('USAGE', 'Unknown command. Run kubernetes-axi --help.', 2);
   if (!command.effect) throw new Failure('EFFECT_UNCLASSIFIED', 'The command has no reviewed effect classification.');
+  const directWrite = passthroughWrite({ native, session, ...(workflow ? { workflow } : {}), command });
   if (!help) {
     if (['exec', 'attach', 'debug'].includes(command.path) && (flags.get('tty') === 'true' || !session && flags.get('stdin') === 'true') || command.path === 'debug' && flags.get('attach') !== 'false' || !session && command.path === 'port-forward') throw new Failure('LOCAL_TERMINAL_REQUIRED', executionLimit);
     const requestTimeout = session ? '0' : boundedRequestTimeout;
@@ -171,7 +172,10 @@ export function parse(args: string[], session = false): Invocation {
     const guarded = ['exec', 'attach', 'create token', ...(session ? ['port-forward'] : [])].includes(command.path);
     if (flags.has('raw')) {
       const effect = routeEffect(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
-      if (effect !== 'read') requireWrites();
+      if (effect !== 'read') {
+        if (directWrite) refuseReadOnly();
+        else requireWrites();
+      }
       if (!['read', 'clusterWrite'].includes(effect)) throw new Failure('CAPABILITY_UNAVAILABLE', `Raw ${effect} routes require the corresponding explicit guarded command.`);
       if (/\/secrets(?:\/|\?|$)/.test(flags.get('raw')!)) throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata.');
     }
@@ -191,13 +195,14 @@ export function parse(args: string[], session = false): Invocation {
       const flag = command.flags.find(flag => flag.name === name)!;
       if (!flag.effect) throw new Failure('EFFECT_UNCLASSIFIED', 'The flag has no reviewed effect classification.');
       if (flag.effect === 'stream') continue;
-      const writeInput = workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
+      const writeInput = directWrite && ['fileRead', 'clusterWrite'].includes(flag.effect) || workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
       const boundedExecution = (guarded || command.path === 'debug') && ['stdin', 'tty', 'attach'].includes(name) && (flags.get(name) === 'false' || session && name === 'stdin');
-      const raw = name === 'raw' && (command.path === 'get' || Boolean(workflow) && command.effect === 'clusterWrite');
+      const raw = name === 'raw' && (command.path === 'get' || (Boolean(workflow) || directWrite) && command.effect === 'clusterWrite');
       if (!(own.nativeConfig && flag.name === 'context') && !raw && !writeInput && !boundedExecution && !['argument', 'presentation'].includes(flag.effect)) throw new Failure('USAGE', `--${flag.name} is unavailable under the isolated bounded-read policy (${flag.effect}).`, 2);
       if (flag.name === 'output' && /file[=\s]|template-file/.test(flags.get(flag.name)!)) throw new Failure('USAGE', 'File templates require a later local-file capability.', 2);
     }
-    if (command.effect === 'clusterWrite') {
+    if (directWrite) refuseReadOnly();
+    else if (command.effect === 'clusterWrite') {
       requireWrites();
       if (!workflow) throw new Failure('PREVIEW_REQUIRED', 'Use prepare -- <command>, preview <request-key>, then confirm <request-key> --digest <digest>.');
       if (flags.has('dry-run')) throw new Failure('USAGE', 'Use server-dry-run -- <command> for server validation, or prepare -- <command> for a frozen request.', 2);
@@ -229,6 +234,14 @@ function validateSelection(own: { config?: string; profile?: string; nativeConfi
 
 export function requireWrites(): void {
   if (!/^(false|0)$/i.test(process.env.KUBERNETES_AXI_READ_ONLY ?? '')) throw new Failure('READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.');
+}
+
+export function refuseReadOnly(): void {
+  if (/^(true|1)$/i.test(process.env.KUBERNETES_AXI_READ_ONLY ?? '')) throw new Failure('READ_ONLY', 'Native writes are disabled because KUBERNETES_AXI_READ_ONLY is set to true.');
+}
+
+export function passthroughWrite(invocation: Pick<Invocation, 'native' | 'session' | 'workflow' | 'command'>): boolean {
+  return invocation.native && !invocation.session && !invocation.workflow && invocation.command.effect === 'clusterWrite';
 }
 
 export function clientOnly(invocation: Invocation): boolean {

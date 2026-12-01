@@ -468,6 +468,26 @@ try {
       assert.equal(access.reviews[0].status.allowed, true);
     } finally { writeFileSync(nativeFile, original); environment.KUBERNETES_AXI_READ_ONLY = 'true'; }
   }));
+  await check('helper-native-passthrough-write', async () => local(async () => {
+    const original = readFileSync(nativeFile);
+    const counter = join(directory, 'passthrough-helper-count');
+    const helper = structuredClone(nativeSettings);
+    helper.users[0]!.user = { exec: { apiVersion: 'client.authentication.k8s.io/v1', command: process.execPath, args: [join(root, 'test/credential-helper.ts')], interactiveMode: 'Never', provideClusterInfo: true,
+      env: [{ name: 'SYNTHETIC_HELPER_COUNTER', value: counter }] } };
+    writeFileSync(nativeFile, JSON.stringify(helper));
+    writeFileSync(counter, '0');
+    delete environment.KUBERNETES_AXI_READ_ONLY;
+    const before = identities.length;
+    try {
+      const manifest = join(directory, 'helper-direct.json');
+      writeFileSync(manifest, JSON.stringify({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'helper-direct', namespace: 'synthetic-b3' }, data: { value: 'after' } }));
+      const result = await run(['--native-config', nativeFile, '--trust-exec', 'native', '--', 'create', '--raw=/api/v1/namespaces/synthetic-b3/configmaps', '-f', manifest]);
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      assert(requests.some(path => new URL(path, 'https://local').pathname === '/api/v1/namespaces/synthetic-b3/configmaps'));
+      assert(identities.slice(before).every(identity => helperTokens.some(token => identity === `Bearer ${token}`)));
+      assert.notEqual(readFileSync(counter, 'utf8'), '0');
+    } finally { writeFileSync(nativeFile, original); environment.KUBERNETES_AXI_READ_ONLY = 'true'; }
+  }));
   await check('CC-012-helper-renewal-redaction', async () => local(async () => {
     const original = readFileSync(nativeFile);
     const counter = join(directory, 'helper-count');

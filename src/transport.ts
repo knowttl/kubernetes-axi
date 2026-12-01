@@ -52,7 +52,7 @@ export class ClusterTransport {
       signal: options.signal, agent: false, headers: { ...options.headers, host: url.host } }, callback);
   }
 
-  async kubectl<T extends TransportConfig>(config: T, signal: AbortSignal, redactor: Redactor): Promise<{ config: T; prefix?: string; close: () => Promise<void> }> {
+  async kubectl<T extends TransportConfig>(config: T, signal: AbortSignal, redactor: Redactor, writes = false): Promise<{ config: T; prefix?: string; close: () => Promise<void> }> {
     if (!this.host) return { config, close: async () => {} };
     this.validate(config);
     const cluster = config.clusters[0]!.cluster;
@@ -65,7 +65,7 @@ export class ClusterTransport {
     const server = createServer((incoming, response) => {
       const supplied = Buffer.from(incoming.headers['proxy-authorization'] ?? '');
       const expected = Buffer.from(authorization);
-      if (incoming.method !== 'GET' || supplied.length !== expected.length || !timingSafeEqual(supplied, expected) || !incoming.url?.startsWith(proxyOrigin + '/')) { response.writeHead(403).end(); return; }
+      if (!(incoming.method === 'GET' || writes && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(incoming.method!)) || supplied.length !== expected.length || !timingSafeEqual(supplied, expected) || !incoming.url?.startsWith(proxyOrigin + '/')) { response.writeHead(403).end(); return; }
       const path = incoming.url.slice(proxyOrigin.length);
       const target = new URL(cluster.server);
       target.pathname = path.split('?')[0]!;
@@ -74,7 +74,7 @@ export class ClusterTransport {
       delete headers['proxy-authorization'];
       delete headers.authorization;
       if (config.users[0]!.user.token) headers.authorization = `Bearer ${config.users[0]!.user.token}`;
-      const call = this.request(target, { signal, headers }, reply => {
+      const call = this.request(target, { method: incoming.method, signal, headers }, reply => {
         if (reply.statusCode && reply.statusCode >= 300 && reply.statusCode < 400) { reply.resume(); response.writeHead(502).end(); return; }
         response.writeHead(reply.statusCode ?? 502, reply.headers);
         reply.on('error', () => response.destroy());

@@ -239,6 +239,47 @@ export async function checkMutations({ run, check, environment, directory, reque
     assert.equal(objects.get(target)!.spec[method === 'POST' ? 'containers' : 'ephemeralContainers'].at(-1).name, 'debugger');
     assert.deepEqual(objects.get(`${core}/pods/pod-b`), decoy);
   });
+  const passthroughManifest = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'passthrough-created', namespace: ns }, data: { value: 'direct' } };
+  const passthroughFile = join(directory, 'passthrough-configmap.json');
+  const passthroughWrites = [
+    ['patch', ['patch', 'configmap', 'selected', '-n', ns, '--type=merge', '-p', '{"data":{"value":"after"}}'], 'PATCH', `${core}/configmaps/selected`, { data: { value: 'after' } }],
+    ['raw-create', ['create', `--raw=${core}/configmaps`, '-f', passthroughFile], 'POST', `${core}/configmaps`, passthroughManifest],
+    ['delete', ['delete', 'configmap', 'selected', '-n', ns, '--wait=false'], 'DELETE', `${core}/configmaps/selected`, undefined],
+    ['debug', ['debug', 'pod-a', '-n', ns, '--image=synthetic:debug', '--container=debugger', '--attach=false', '--', 'true'], 'PATCH', `${core}/pods/pod-a/ephemeralcontainers`, undefined],
+  ] as const;
+  for (const [name, args, method, path, body] of passthroughWrites) await test(`passthrough-write-sent:${name}`, async () => {
+    writeFileSync(passthroughFile, JSON.stringify(passthroughManifest));
+    delete environment.KUBERNETES_AXI_READ_ONLY;
+    const decoy = structuredClone(objects.get(`${core}/configmaps/decoy`));
+    const result = await run(['native', '--', ...args]);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.deepEqual(effects.map(effect => ({ method: effect.method, path: effect.path, dryRun: effect.dryRun })), [{ method, path, dryRun: false }]);
+    if (body) assert.deepEqual(effects[0]!.body, body);
+    if (name === 'patch') assert.equal(objects.get(path)!.data.value, 'after');
+    if (name === 'raw-create') assert.equal(objects.get(`${core}/configmaps/passthrough-created`)!.data.value, 'direct');
+    if (name === 'delete') assert(!objects.has(path));
+    if (name === 'debug') assert.equal(objects.get(`${core}/pods/pod-a`)!.spec.ephemeralContainers.at(-1).name, 'debugger');
+    assert.deepEqual(objects.get(`${core}/configmaps/decoy`), decoy);
+  });
+  for (const readOnly of ['true', '1', 'TRUE']) for (const [name, args] of passthroughWrites) await test(`passthrough-write-read-only:${readOnly}:${name}`, async () => {
+    writeFileSync(passthroughFile, JSON.stringify(passthroughManifest));
+    environment.KUBERNETES_AXI_READ_ONLY = readOnly;
+    const result = await run(['native', '--', ...args]);
+    assert.equal((decode(result.stdout) as { error: { code: string } }).error.code, 'READ_ONLY');
+    assert.equal(requests.length, 0);
+    assert.equal(effects.length, 0);
+  });
+  for (const args of [
+    ['prepare', '--', 'patch', 'configmap', 'selected', '-n', ns, '--type=merge', '-p', '{"data":{"value":"after"}}'],
+    ['server-dry-run', '--', 'create', 'configmap', 'gated', '-n', ns, '--from-literal=value=after'],
+    ['prepare', '--', 'create', `--raw=${core}/configmaps`, '-f', passthroughFile],
+  ]) await test(`dedicated-write-still-gated-by-default:${args.slice(0, 3).join(' ')}`, async () => {
+    delete environment.KUBERNETES_AXI_READ_ONLY;
+    const result = await run(args);
+    assert.equal((decode(result.stdout) as { error: { code: string } }).error.code, 'READ_ONLY');
+    assert.equal(requests.length, 0);
+    assert.equal(effects.length, 0);
+  });
   await test('AC-029-raw-read-and-mutation', async () => {
     const read = await run(['native', '--', 'get', `--raw=${core}/configmaps/selected`]);
     assert.equal(read.code, 0, read.stdout + read.stderr);
