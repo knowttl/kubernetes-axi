@@ -130,6 +130,13 @@ export function mutationFixture(request: IncomingMessage, response: ServerRespon
     if (mode === 'conflict') return status('Conflict', 409);
     if (mode === 'partial-bulk' && request.method === 'DELETE' && effects.filter(effect => effect.method === 'DELETE').length === 2) return status('Forbidden', 403);
     if (path.endsWith('/eviction') && (mode === 'deny-eviction' || mode === 'partial-drain' && effects.filter(effect => effect.path.endsWith('/eviction')).length === 2)) return status('Forbidden', 403);
+    if (request.method === 'DELETE' && !existing && url.searchParams.has('labelSelector')) {
+      const [key, value] = url.searchParams.get('labelSelector')!.split('=');
+      for (const [target, object] of objects) {
+        if (target.startsWith(path + '/') && !target.slice(path.length + 1).includes('/') && object.metadata.labels?.[key!] === value && !dryRun) objects.delete(target);
+      }
+      return send({ kind: 'Status', apiVersion: 'v1', status: 'Success' });
+    }
     if (request.method === 'DELETE' && !existing && url.searchParams.has('fieldSelector')) {
       const name = url.searchParams.get('fieldSelector')!.slice('metadata.name='.length);
       const object = objects.get(`${path}/${name}`);
@@ -290,6 +297,19 @@ export async function checkMutations({ run, check, environment, directory, reque
   });
   const deleteOptions = { apiVersion: 'v1', kind: 'DeleteOptions', propagationPolicy: 'Background' };
   const deleteOptionsFile = join(directory, 'raw-delete-options.json');
+  await test('passthrough-write-raw-delete:encoded-label-selector', async () => {
+    const path = `${core}/configmaps`;
+    const selected = objects.get(`${path}/selected`)!;
+    selected.metadata.labels['app.kubernetes.io/name'] = 'x';
+    const decoy = structuredClone(objects.get(`${path}/decoy`));
+    const result = await run(['native', '--', 'delete', `--raw=${path}?labelSelector=app.kubernetes.io%2Fname%3Dx`]);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const routes = requests.map(request => new URL(request, 'https://local')).filter(route => route.pathname === path);
+    assert.deepEqual(routes.map(route => route.searchParams.getAll('labelSelector')), [['app.kubernetes.io/name=x']]);
+    assert.deepEqual(effects.map(({ method, path }) => ({ method, path })), [{ method: 'DELETE', path }]);
+    assert(!objects.has(`${path}/selected`));
+    assert.deepEqual(objects.get(`${path}/decoy`), decoy);
+  });
   for (const [name, query, body, dryRun] of [
     ['query-without-body', ['All'], undefined, true],
     ['delete-options-body', [], { ...deleteOptions, dryRun: ['All'] }, true],
@@ -377,6 +397,9 @@ export async function checkMutations({ run, check, environment, directory, reque
     ['raw-create-dry-run-flag', ['create', `--raw=${core}/configmaps`, '-f', passthroughFile, '--dry-run=server'], 'USAGE', /dryRun=All/],
     ['raw-replace-dry-run-flag', ['replace', `--raw=${core}/configmaps/selected`, '-f', passthroughFile, '--dry-run=client'], 'USAGE', /dryRun=All/],
     ['raw-delete-dry-run-flag', ['delete', `--raw=${core}/configmaps/selected`, '-f', deleteOptionsFile, '--dry-run=server'], 'USAGE', /DeleteOptions body, set dryRun to \["All"\]/],
+    ['raw-delete-semicolon-query', ['delete', `--raw=${core}/configmaps?labelSelector=app%3Dselected;dryRun=All`], 'EFFECT_UNCLASSIFIED', /raw route query/],
+    ['raw-delete-malformed-query-escape', ['delete', `--raw=${core}/configmaps?labelSelector=app%3Dselected%Q0`], 'EFFECT_UNCLASSIFIED', /raw route query/],
+    ['raw-create-malformed-query-key', ['create', `--raw=${core}/configmaps?dryRu%=All`, '-f', passthroughFile], 'EFFECT_UNCLASSIFIED', /raw route query/],
     ['raw-create-name-output', ['create', `--raw=${core}/configmaps`, '-f', passthroughFile, '-oname'], 'USAGE', /omit --output with --raw/i],
     ['raw-replace-name-output', ['replace', `--raw=${core}/configmaps/selected`, '-f', passthroughFile, '--output=name'], 'USAGE', /omit --output with --raw/i],
     ['raw-delete-name-output', ['delete', `--raw=${core}/configmaps/selected`, '-o', 'name'], 'USAGE', /omit --output with --raw/i],

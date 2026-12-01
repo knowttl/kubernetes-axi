@@ -1,7 +1,10 @@
 import { Failure } from './errors.js';
 
 export function classifyRoute(method: string, path: string): { effect: 'read' | 'clusterWrite' | 'execution' | 'connection' | 'credentials'; resource: string | undefined } {
-  if (!path.startsWith('/') || path.includes('#') || path.split('?', 1)[0]!.includes('%') || /\.\.|\/\/|%2f|%2e|%5c|\\/i.test(path)) throw new Failure('EFFECT_UNCLASSIFIED', 'Use an unambiguous absolute Kubernetes API route.');
+  const queryStart = path.indexOf('?');
+  const pathname = queryStart < 0 ? path : path.slice(0, queryStart);
+  if (!pathname.startsWith('/') || path.includes('#') || /\.\.|(?:^|\/)\.(?:\/|$)|\/\/|[%\\]/.test(pathname)) throw new Failure('EFFECT_UNCLASSIFIED', 'Use an unambiguous absolute Kubernetes API route.');
+  if (queryStart >= 0 && /;|%(?![0-9a-f]{2})/i.test(path.slice(queryStart + 1))) throw new Failure('EFFECT_UNCLASSIFIED', 'Use ampersands between query parameters and valid percent escapes in the raw route query.');
   const url = new URL(path, 'http://local');
   const api = /^\/(?:api\/v[0-9]+|apis\/[a-z0-9.-]+\/[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)(?:\/(.*))?$/.exec(url.pathname);
   const readMethod = ['GET', 'HEAD'].includes(method);
