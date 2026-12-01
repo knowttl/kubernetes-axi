@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { decode } from '@toon-format/toon';
-import { mutationFixture, checkMutations } from './b3.ts';
+import { mutationFixture, checkMutations, effects as mutationEffects } from './b3.ts';
 import { remoteFixture, checkRemote, executionToken } from './remote.ts';
 import { checkB4Host } from './b4.ts';
 import type { Socket } from 'node:net';
@@ -158,8 +158,8 @@ const cases: { case: string; outcome: string }[] = [];
 const artiumArgument = process.argv.indexOf('--artium');
 const selectedArtium = artiumArgument >= 0 ? resolve(process.argv[artiumArgument + 1]!) : undefined;
 const taskArgument = process.argv.indexOf('--task');
-const run = async (args: string[], executable = cli): Promise<{ code: number; stdout: string; stderr: string }> => {
-  try { const result = await execute('node', [executable, ...args], { env: environment, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }); return { code: 0, ...result }; }
+const run = async (args: string[], executable = cli, cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> => {
+  try { const result = await execute('node', [executable, ...args], { cwd, env: environment, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }); return { code: 0, ...result }; }
   catch (error) { const result = error as { code: number; stdout: string; stderr: string }; return { code: result.code, stdout: result.stdout, stderr: result.stderr }; }
 };
 const check = async (id: string, test: () => Promise<void>): Promise<void> => {
@@ -466,6 +466,31 @@ try {
       assert.equal(identity.reviews[0].status.userInfo.username, 'synthetic-identity');
       const access = await compact('--native-config', nativeFile, '--trust-exec', 'auth', 'can-i', 'get', 'pods');
       assert.equal(access.reviews[0].status.allowed, true);
+    } finally { writeFileSync(nativeFile, original); environment.KUBERNETES_AXI_READ_ONLY = 'true'; }
+  }));
+  await check('helper-native-passthrough-write', async () => local(async () => {
+    const original = readFileSync(nativeFile);
+    const counter = join(directory, 'passthrough-helper-count');
+    const helper = structuredClone(nativeSettings);
+    helper.users[0]!.user = { exec: { apiVersion: 'client.authentication.k8s.io/v1', command: process.execPath, args: [join(root, 'test/credential-helper.ts')], interactiveMode: 'Never', provideClusterInfo: true,
+      env: [{ name: 'SYNTHETIC_HELPER_COUNTER', value: counter }] } };
+    writeFileSync(nativeFile, JSON.stringify(helper));
+    writeFileSync(counter, '0');
+    delete environment.KUBERNETES_AXI_READ_ONLY;
+    const before = identities.length;
+    const beforeMutations = mutationEffects.length;
+    try {
+      const manifest = join(directory, 'helper-direct.json');
+      const body = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'helper-direct', namespace: 'synthetic-b3' }, data: { value: 'after' } };
+      const path = '/api/v1/namespaces/synthetic-b3/configmaps';
+      writeFileSync(manifest, JSON.stringify(body));
+      const result = await run(['--native-config', nativeFile, '--trust-exec', 'native', '--', 'create', `--raw=${path}`, '-f', manifest]);
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      const writes = mutationEffects.slice(beforeMutations);
+      assert.deepEqual(writes.map(({ method, path, body }) => ({ method, path, body })), [{ method: 'POST', path, body }]);
+      assert(helperTokens.some(token => writes[0]!.authorization === `Bearer ${token}`));
+      assert(identities.slice(before).every(identity => helperTokens.some(token => identity === `Bearer ${token}`)));
+      assert.notEqual(readFileSync(counter, 'utf8'), '0');
     } finally { writeFileSync(nativeFile, original); environment.KUBERNETES_AXI_READ_ONLY = 'true'; }
   }));
   await check('CC-012-helper-renewal-redaction', async () => local(async () => {

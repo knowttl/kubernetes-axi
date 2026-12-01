@@ -16,7 +16,7 @@ import { nativeConfig, inspectNative } from './native.js';
 import type { Redactor } from './redaction.js';
 import { mutationSession } from './mutations.js';
 import { byteProcess, type ByteExecution } from './byte-process.js';
-import { clientOnly, boundedRequestTimeout } from './grammar.js';
+import { clientOnly, boundedRequestTimeout, passthroughWrite } from './grammar.js';
 import { ClusterTransport, type HostTransport, type TransportConfig } from './transport.js';
 
 const execute = promisify(execFile);
@@ -204,7 +204,7 @@ export async function readCluster(identity: Identity | undefined, invocation: In
       return result;
     }
     if (invocation.nativeConfig) {
-      const loaded = await nativeConfig(binary, invocation.nativeConfig, flags.get('context'), directory, invocation.trustExec, redactor, cancellation.signal, Boolean(invocation.workflow) || invocation.command.effect === 'clusterWrite');
+      const loaded = await nativeConfig(binary, invocation.nativeConfig, flags.get('context'), directory, invocation.trustExec, redactor, cancellation.signal, Boolean(invocation.workflow));
       close = loaded.close;
       namespace = flags.get('namespace') ?? loaded.namespace;
       source = loaded.source;
@@ -258,7 +258,7 @@ export async function readCluster(identity: Identity | undefined, invocation: In
       const finished = await session.finish();
       return finished;
     }
-    const relayed = await transport.kubectl(originalConfig, cancellation.signal, redactor);
+    const relayed = await transport.kubectl(originalConfig, cancellation.signal, redactor, passthroughWrite(invocation));
     const closeIdentity = close;
     close = async () => { await relayed.close(); await closeIdentity(); };
     if (relayed.prefix !== undefined) {

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { Failure } from './errors.js';
 import { metadataSha256, executionLimit } from './metadata-pin.js';
-import { routeEffect } from './route-policy.js';
+import { classifyRoute } from './route-policy.js';
 
 export interface Flag { name: string; short: string; type: string; default: string; noOpt: string; usage: string; effect: string }
 export const boundedRequestTimeout = '5s';
@@ -116,6 +116,8 @@ export function parse(args: string[], session = false): Invocation {
   const flags = new Map<string, string>();
   const tokens = [...argv];
   let ended = false;
+  let stdinInput = false;
+  let remoteFilename = false;
   for (let index = 0; index < tokens.length; index++) {
     const arg = tokens[index]!;
     if (arg === '--') { ended = true; continue; }
@@ -152,6 +154,16 @@ export function parse(args: string[], session = false): Invocation {
     if (value === undefined || (!flag.noOpt && value.startsWith('--'))) throw new Failure('USAGE', `--${flag.name} requires a ${flag.type} value.`, 2);
     if (flag.type === 'bool' && !/^(true|false|1|0|t|f|TRUE|FALSE|True|False|T|F)$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires a boolean.`, 2);
     if (/^u?int(32|64)?$/.test(flag.type) && !/^-?\d+$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires an integer.`, 2);
+    if (native && !session && !workflow && flag.name === 'filename') {
+      const csv = value.replace(/^(?:\r?\n)+|\r$/g, '');
+      for (const [, field, separator] of csv.matchAll(/("(?:[^"]|"")*"|[^",\n]*?)(,|\r?\n|$)/gy)) {
+        const filename = field!.replace(/^"|"$/g, '');
+        stdinInput ||= filename === '-';
+        remoteFilename ||= /^https?:\/\//i.test(filename);
+        if (separator !== ',') break;
+      }
+    }
+    if (command.path === 'set env' && flag.name === 'env' && value === '-') stdinInput = true;
     if (session && (flag.effect === 'fileRead' || flag.name === 'kustomize')) {
       const workspace = join(process.env.TMPDIR ?? '', 'workspace');
       for (const path of value.split(',')) {
@@ -164,16 +176,26 @@ export function parse(args: string[], session = false): Invocation {
   const help = flags.get('help') === 'true' || command.path === 'help';
   if (command.path === '' && positionals.length) throw new Failure('USAGE', 'Unknown command. Run kubernetes-axi --help.', 2);
   if (!command.effect) throw new Failure('EFFECT_UNCLASSIFIED', 'The command has no reviewed effect classification.');
+  const directWrite = passthroughWrite({ native, session, ...(workflow ? { workflow } : {}), command });
   if (!help) {
     if (['exec', 'attach', 'debug'].includes(command.path) && (flags.get('tty') === 'true' || !session && flags.get('stdin') === 'true') || command.path === 'debug' && flags.get('attach') !== 'false' || !session && command.path === 'port-forward') throw new Failure('LOCAL_TERMINAL_REQUIRED', executionLimit);
     const requestTimeout = session ? '0' : boundedRequestTimeout;
     if (['exec', 'attach'].includes(command.path) && flags.has('request-timeout') && flags.get('request-timeout') !== requestTimeout) throw new Failure('USAGE', `--request-timeout must be ${requestTimeout} for ${session ? 'hosted' : 'standalone'} exec/attach; omit it to use the supported execution bound.`, 2);
     const guarded = ['exec', 'attach', 'create token', ...(session ? ['port-forward'] : [])].includes(command.path);
     if (flags.has('raw')) {
-      const effect = routeEffect(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
-      if (effect !== 'read') requireWrites();
+      if (directWrite) {
+        if (flags.has('dry-run')) throw new Failure('USAGE', command.path === 'delete'
+          ? 'Omit --dry-run with --raw. Use dryRun=All in the query for a bodyless DELETE. With a DeleteOptions body, set dryRun to ["All"] in that body.'
+          : 'Use dryRun=All in the raw route query for server validation. Omit --dry-run with --raw.', 2);
+        if (flags.has('output')) throw new Failure('USAGE', 'Omit --output with --raw on native writes.', 2);
+        if (command.path === 'delete' && (positionals.length || ['selector', 'field-selector', 'all', 'all-namespaces', 'namespace', 'grace-period', 'cascade', 'force', 'now'].some(name => flags.has(name)))) {
+          throw new Failure('USAGE', 'Raw DELETE takes targets from the route. Use labelSelector or fieldSelector in the query only for collection DELETEs. Named DELETEs ignore selectors. Set deletion options in the DeleteOptions body.', 2);
+        }
+      }
+      const { effect, resource } = classifyRoute(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
+      if (!directWrite && effect !== 'read') requireWrites();
       if (!['read', 'clusterWrite'].includes(effect)) throw new Failure('CAPABILITY_UNAVAILABLE', `Raw ${effect} routes require the corresponding explicit guarded command.`);
-      if (/\/secrets(?:\/|\?|$)/.test(flags.get('raw')!)) throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata.');
+      if (resource === 'secrets') throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata.');
     }
     if (guarded) {
       requireWrites();
@@ -183,6 +205,14 @@ export function parse(args: string[], session = false): Invocation {
     if (native && ['get', 'describe'].includes(command.path) && positionals.some((value, index) => (index === 0 || value.includes('/')) && value.split(',').some(resource => /^secrets?(?:$|[/.])/i.test(resource)))) throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata; public native Secret output is unavailable.');
     if (own.nativeConfig && ['config set', 'config set-credentials', 'config view'].includes(command.path)) throw new Failure('USAGE', 'Raw native credential inspection and credential argv writes are unavailable.', 2);
     if (command.compatibilityLimit) throw new Failure('NOT_YET_SUPPORTED_STAGED', command.compatibilityLimit);
+    if (directWrite) {
+      if (remoteFilename) throw new Failure('USAGE', 'Use a local file path with --filename for native passthrough writes.', 2);
+      if (flags.has('output') && flags.get('output') !== 'name') throw new Failure('USAGE', 'Native passthrough writes support only --output=name or default output.', 2);
+      if (flags.get('list') === 'true') throw new Failure('USAGE', '--list is unavailable for native passthrough writes.', 2);
+      const moduleLevels = (flags.get('vmodule') ?? '').split(',').map(entry => Number(entry.split('=')[1]));
+      if (Number(flags.get('v')) >= 6 || moduleLevels.some(level => level >= 6)) throw new Failure('USAGE', 'Use verbosity levels below 6 for native passthrough writes (--v and --vmodule).', 2);
+      if (stdinInput || command.path === 'set env' && positionals.includes('-')) throw new Failure('USAGE', 'Write the input to a file and pass its path. Native passthrough writes do not read stdin.', 2);
+    }
     for (const flag of command.flags) {
       if (!session && flag.effect === 'stream' && (flags.get(flag.name) ?? flag.default) !== 'false') throw new Failure('USAGE', `--${flag.name} must be false in standalone mode. ${executionLimit}`, 2);
     }
@@ -191,13 +221,14 @@ export function parse(args: string[], session = false): Invocation {
       const flag = command.flags.find(flag => flag.name === name)!;
       if (!flag.effect) throw new Failure('EFFECT_UNCLASSIFIED', 'The flag has no reviewed effect classification.');
       if (flag.effect === 'stream') continue;
-      const writeInput = workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
+      const writeInput = directWrite && ['fileRead', 'clusterWrite'].includes(flag.effect) && !['template', 'rm'].includes(name) || workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
       const boundedExecution = (guarded || command.path === 'debug') && ['stdin', 'tty', 'attach'].includes(name) && (flags.get(name) === 'false' || session && name === 'stdin');
-      const raw = name === 'raw' && (command.path === 'get' || Boolean(workflow) && command.effect === 'clusterWrite');
+      const raw = name === 'raw' && (command.path === 'get' || (Boolean(workflow) || directWrite) && command.effect === 'clusterWrite');
       if (!(own.nativeConfig && flag.name === 'context') && !raw && !writeInput && !boundedExecution && !['argument', 'presentation'].includes(flag.effect)) throw new Failure('USAGE', `--${flag.name} is unavailable under the isolated bounded-read policy (${flag.effect}).`, 2);
       if (flag.name === 'output' && /file[=\s]|template-file/.test(flags.get(flag.name)!)) throw new Failure('USAGE', 'File templates require a later local-file capability.', 2);
     }
-    if (command.effect === 'clusterWrite') {
+    if (directWrite) refuseReadOnly();
+    else if (command.effect === 'clusterWrite') {
       requireWrites();
       if (!workflow) throw new Failure('PREVIEW_REQUIRED', 'Use prepare -- <command>, preview <request-key>, then confirm <request-key> --digest <digest>.');
       if (flags.has('dry-run')) throw new Failure('USAGE', 'Use server-dry-run -- <command> for server validation, or prepare -- <command> for a frozen request.', 2);
@@ -229,6 +260,14 @@ function validateSelection(own: { config?: string; profile?: string; nativeConfi
 
 export function requireWrites(): void {
   if (!/^(false|0)$/i.test(process.env.KUBERNETES_AXI_READ_ONLY ?? '')) throw new Failure('READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.');
+}
+
+export function refuseReadOnly(): void {
+  if (/^(true|1)$/i.test(process.env.KUBERNETES_AXI_READ_ONLY ?? '')) throw new Failure('READ_ONLY', 'Native writes are disabled because KUBERNETES_AXI_READ_ONLY is set to true.');
+}
+
+export function passthroughWrite(invocation: Pick<Invocation, 'native' | 'session' | 'workflow' | 'command'>): boolean {
+  return invocation.native && !invocation.session && !invocation.workflow && invocation.command.effect === 'clusterWrite';
 }
 
 export function clientOnly(invocation: Invocation): boolean {

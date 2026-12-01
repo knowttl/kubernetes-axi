@@ -21,7 +21,7 @@ writeFileSync(config, JSON.stringify({ version: 1, profiles: { selected: profile
 const nativeConfig = { apiVersion: 'v1', kind: 'Config', clusters: [{ name: 'selected', cluster: { server: origin + '/prefix', 'certificate-authority-data': Buffer.from('synthetic-ca').toString('base64') } }],
   users: [{ name: 'selected', user: { token: 'synthetic-token' } }], contexts: [{ name: 'selected', context: { cluster: 'selected', user: 'selected' } }], 'current-context': 'selected' };
 writeFileSync(native, JSON.stringify(nativeConfig), { mode: 0o600 });
-const environment = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('KUBERNETES_AXI_'))),
+const environment: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('KUBERNETES_AXI_'))),
   KUBERNETES_AXI_CONFIG: config, SYNTHETIC_TOKEN: 'synthetic-token', SAME_TOKEN: 'synthetic-token', OTHER_TOKEN: 'different-token', KUBERNETES_AXI_READ_ONLY: 'false', TMPDIR: directory, XDG_CONFIG_HOME: directory };
 const calls: { method: string; path: string; host: string; authorization: string; proxyAuthorization: string | undefined }[] = [];
 let refusal = false;
@@ -115,6 +115,18 @@ try {
   assert(calls.some(call => call.method === 'POST' && call.path.startsWith('/api/v1/namespaces/synthetic-b3/configmaps')));
   const read = await output(['get', 'configmaps', '-n', 'synthetic-b3'], alias);
   assert.equal(read.configmaps[0].name, 'absent');
+  const relayedWrite = ['native', '--', 'patch', 'configmap', 'absent', '-n', 'synthetic-b3', '--type=merge', '-p', '{"data":{"value":"patched"}}'];
+  environment.KUBERNETES_AXI_READ_ONLY = 'true';
+  calls.length = 0;
+  assert.equal((decode((await run(relayedWrite, alias)).stdout) as any).error.code, 'READ_ONLY');
+  assert.equal(calls.length, 0);
+  delete environment.KUBERNETES_AXI_READ_ONLY;
+  const patched = await run(relayedWrite, alias);
+  environment.KUBERNETES_AXI_READ_ONLY = 'false';
+  assert.equal(patched.code, 0, patched.stdout + patched.stderr);
+  assert(calls.some(call => call.method === 'PATCH' && call.path.split('?')[0] === '/api/v1/namespaces/synthetic-b3/configmaps/absent' && call.authorization === 'Bearer synthetic-token'), JSON.stringify(calls));
+  const relayedRead = await run(['native', '--', 'get', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/absent'], alias);
+  assert.equal(JSON.parse(relayedRead.stdout).data.value, 'patched');
   const second = await output(['prepare', '--', 'delete', 'configmap', 'absent', '-n', 'synthetic-b3', '--wait=false'], alias);
   const secondPreview = await output(['preview', second.request], alias);
   writeFileSync(config, JSON.stringify({ version: 1, profiles: { selected: { ...profile, origin: 'https://different.invalid:6443' } } }));
