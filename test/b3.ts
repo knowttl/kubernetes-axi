@@ -289,7 +289,7 @@ export async function checkMutations({ run, check, environment, directory, reque
     const path = `${core}/configmaps`;
     const filename = join(directory, 'first,record\nmanifest.json');
     writeFileSync(filename, JSON.stringify(passthroughManifest));
-    const result = await run(['native', '--', 'create', `--raw=${path}`, `--filename=\r\n"${filename}"\r\n-`]);
+    const result = await run(['native', '--', 'create', `--raw=${path}`, `--filename=\r\n"${filename}"\r\n-\r\nhttp://127.0.0.1:1/unused.json`]);
     assert.equal(result.code, 0, result.stdout + result.stderr);
     assert.deepEqual(effects.map(({ method, path, body }) => ({ method, path, body })), [{ method: 'POST', path, body: passthroughManifest }]);
   });
@@ -423,6 +423,9 @@ export async function checkMutations({ run, check, environment, directory, reque
     ['stdin-raw', ['create', `--raw=${core}/configmaps`, '-f-'], 'USAGE', /write the input to a file/i],
     ['stdin-repeated-filename', ['apply', '--filename=first.yaml,"-"', '-f', 'second.yaml'], 'USAGE', /write the input to a file/i],
     ['stdin-filename-final-cr', ['apply', '-f', '-\r'], 'USAGE', /write the input to a file/i],
+    ['remote-filename-http', ['apply', '-f', 'http://127.0.0.1:1/manifest.json'], 'USAGE', /local file path/i],
+    ['remote-filename-repeated-csv', ['delete', '-f', passthroughFile, '--filename=local.json,"https://127.0.0.1:1/manifest.json"'], 'USAGE', /local file path/i],
+    ['remote-filename-raw', ['replace', `--raw=${core}/configmaps/selected`, '--filename="https://127.0.0.1:1/manifest.json"'], 'USAGE', /local file path/i],
     ['stdin-raw-create-final-cr', ['create', `--raw=${core}/configmaps`, '-f-\r'], 'USAGE', /write the input to a file/i],
     ['stdin-raw-replace-final-cr', ['replace', `--raw=${core}/configmaps/selected`, '--filename="-"\r'], 'USAGE', /write the input to a file/i],
     ['stdin-raw-delete-final-cr', ['delete', `--raw=${core}/configmaps/selected`, '--filename=\r\n-\r'], 'USAGE', /write the input to a file/i],

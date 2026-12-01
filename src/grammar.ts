@@ -117,6 +117,7 @@ export function parse(args: string[], session = false): Invocation {
   const tokens = [...argv];
   let ended = false;
   let stdinInput = false;
+  let remoteFilename = false;
   for (let index = 0; index < tokens.length; index++) {
     const arg = tokens[index]!;
     if (arg === '--') { ended = true; continue; }
@@ -155,7 +156,12 @@ export function parse(args: string[], session = false): Invocation {
     if (/^u?int(32|64)?$/.test(flag.type) && !/^-?\d+$/.test(value)) throw new Failure('USAGE', `--${flag.name} requires an integer.`, 2);
     if (native && !session && !workflow && flag.name === 'filename') {
       const csv = value.replace(/^(?:\r?\n)+|\r$/g, '');
-      stdinInput ||= /^(?:(?:"(?:[^"]|"")*"|[^",\n]*),)*(?:-|"-")(?=,|\r?\n|$)/.test(csv);
+      for (const [, field, separator] of csv.matchAll(/("(?:[^"]|"")*"|[^",\n]*?)(,|\r?\n|$)/gy)) {
+        const filename = field!.replace(/^"|"$/g, '');
+        stdinInput ||= filename === '-';
+        remoteFilename ||= /^https?:\/\//i.test(filename);
+        if (separator !== ',') break;
+      }
     }
     if (command.path === 'set env' && flag.name === 'env' && value === '-') stdinInput = true;
     if (session && (flag.effect === 'fileRead' || flag.name === 'kustomize')) {
@@ -200,6 +206,7 @@ export function parse(args: string[], session = false): Invocation {
     if (own.nativeConfig && ['config set', 'config set-credentials', 'config view'].includes(command.path)) throw new Failure('USAGE', 'Raw native credential inspection and credential argv writes are unavailable.', 2);
     if (command.compatibilityLimit) throw new Failure('NOT_YET_SUPPORTED_STAGED', command.compatibilityLimit);
     if (directWrite) {
+      if (remoteFilename) throw new Failure('USAGE', 'Use a local file path with --filename for native passthrough writes.', 2);
       if (flags.has('output') && flags.get('output') !== 'name') throw new Failure('USAGE', 'Native passthrough writes support only --output=name or default output.', 2);
       if (flags.get('list') === 'true') throw new Failure('USAGE', '--list is unavailable for native passthrough writes.', 2);
       const moduleLevels = (flags.get('vmodule') ?? '').split(',').map(entry => Number(entry.split('=')[1]));
