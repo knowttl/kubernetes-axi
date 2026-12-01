@@ -373,9 +373,12 @@ export async function mutationSession(configFile: string, invocation: Invocation
             target = target.endsWith('/eviction') ? target.slice(0, -'/eviction'.length) : `${target}/${body.metadata.name}`;
           }
           if (workflow?.kind === 'server-dry-run') {
-            url.searchParams.set('dryRun', 'All');
-            changes.push({ operation: 'OP-027', method, path, target, contentType, body, wire: JSON.stringify(body), inputBase64: input.toString('base64') });
-            reply = await upstream(method, url.pathname + url.search, body, contentType);
+            if (method === 'DELETE' && body !== undefined) {
+              if (!validDocument(body)) throw new Failure('USAGE', 'Send a DeleteOptions object for DELETE.', 2);
+              payload = { ...body, dryRun: ['All'] };
+            } else url.searchParams.set('dryRun', 'All');
+            changes.push({ operation: 'OP-027', method, path, target, contentType, body: payload, wire: JSON.stringify(payload), inputBase64: input.toString('base64') });
+            reply = await upstream(method, url.pathname + url.search, payload, contentType);
             response.writeHead(reply.status, { 'content-type': 'application/json' }).end(JSON.stringify(reply.body));
             return;
           }

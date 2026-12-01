@@ -123,7 +123,9 @@ export function mutationFixture(request: IncomingMessage, response: ServerRespon
       if (field?.startsWith('spec.nodeName=')) items = items.filter(item => item.spec?.nodeName === field.slice('spec.nodeName='.length));
       return send({ kind: listing[1] + 'List', apiVersion: listing[0], metadata: { resourceVersion: 'list-version' }, items });
     }
-    const dryRun = url.searchParams.get('dryRun') === 'All' || body.dryRun?.includes('All') || body.deleteOptions?.dryRun?.includes('All') || false;
+    const dryRun = request.method === 'DELETE' && input.length > 0
+      ? body.dryRun?.includes('All') === true
+      : url.searchParams.getAll('dryRun').includes('All') || path.endsWith('/eviction') && body.deleteOptions?.dryRun?.includes('All') === true;
     effects.push({ method: request.method!, path, body, wire: input.toString(), dryRun, authorization: request.headers.authorization });
     if (mode === 'conflict') return status('Conflict', 409);
     if (mode === 'partial-bulk' && request.method === 'DELETE' && effects.filter(effect => effect.method === 'DELETE').length === 2) return status('Forbidden', 403);
@@ -286,6 +288,34 @@ export async function checkMutations({ run, check, environment, directory, reque
     assert.deepEqual(effects.map(({ method, path, body, dryRun }) => ({ method, path, body, dryRun })), [{ method: 'POST', path, body: passthroughManifest, dryRun: true }]);
     assert(!objects.has(`${path}/passthrough-created`));
   });
+  const deleteOptions = { apiVersion: 'v1', kind: 'DeleteOptions', propagationPolicy: 'Background' };
+  const deleteOptionsFile = join(directory, 'raw-delete-options.json');
+  for (const [name, query, body, dryRun] of [
+    ['query-without-body', ['All'], undefined, true],
+    ['delete-options-body', [], { ...deleteOptions, dryRun: ['All'] }, true],
+    ['body-takes-precedence', ['All'], deleteOptions, false],
+  ] as const) await test(`passthrough-write-raw-delete:${name}`, async () => {
+    const path = `${core}/configmaps/selected`;
+    const previous = structuredClone(objects.get(path));
+    const raw = query.length ? `${path}?dryRun=All` : path;
+    if (body) writeFileSync(deleteOptionsFile, JSON.stringify(body));
+    const result = await run(['native', '--', 'delete', `--raw=${raw}`, ...(body ? ['-f', deleteOptionsFile] : [])]);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const routes = requests.map(request => new URL(request, 'https://local')).filter(route => route.pathname === path);
+    assert.deepEqual(routes.map(route => route.searchParams.getAll('dryRun')), [query]);
+    assert.deepEqual(effects.map(({ method, path, body, dryRun }) => ({ method, path, body, dryRun })), [{ method: 'DELETE', path, body: body ?? {}, dryRun }]);
+    assert.deepEqual(objects.get(path), dryRun ? previous : undefined);
+    assert(objects.has(`${core}/configmaps/decoy`));
+  });
+  await test('AC-027-raw-delete-body-server-dry-run', async () => {
+    const path = `${core}/configmaps/selected`;
+    const previous = structuredClone(objects.get(path));
+    writeFileSync(deleteOptionsFile, JSON.stringify(deleteOptions));
+    const result = await output(['server-dry-run', '--', 'delete', `--raw=${path}`, '-f', deleteOptionsFile]);
+    assert.equal(result.persisted, false);
+    assert.deepEqual(effects.map(({ method, path, body, dryRun }) => ({ method, path, body, dryRun })), [{ method: 'DELETE', path, body: { ...deleteOptions, dryRun: ['All'] }, dryRun: true }]);
+    assert.deepEqual(objects.get(path), previous);
+  });
   for (const [name, path, body] of [
     ['custom-version', stableWidgets, { apiVersion: 'example.org/stable', kind: 'Widget', metadata: { name: 'created' }, spec: { value: 'direct' } }],
     ['namespace-named-secrets', configMapsInSecretsNamespace, { ...passthroughManifest, metadata: { ...passthroughManifest.metadata, namespace: 'secrets' } }],
@@ -346,7 +376,10 @@ export async function checkMutations({ run, check, environment, directory, reque
     ['raw-discovery-route', ['delete', '--raw=/apis/apps/v1/'], 'EFFECT_UNCLASSIFIED', /versioned Kubernetes resource/],
     ['raw-create-dry-run-flag', ['create', `--raw=${core}/configmaps`, '-f', passthroughFile, '--dry-run=server'], 'USAGE', /dryRun=All/],
     ['raw-replace-dry-run-flag', ['replace', `--raw=${core}/configmaps/selected`, '-f', passthroughFile, '--dry-run=client'], 'USAGE', /dryRun=All/],
-    ['raw-delete-dry-run-flag', ['delete', `--raw=${core}/configmaps/selected`, '--dry-run=server'], 'USAGE', /dryRun=All/],
+    ['raw-delete-dry-run-flag', ['delete', `--raw=${core}/configmaps/selected`, '-f', deleteOptionsFile, '--dry-run=server'], 'USAGE', /DeleteOptions body, set dryRun to \["All"\]/],
+    ['raw-create-name-output', ['create', `--raw=${core}/configmaps`, '-f', passthroughFile, '-oname'], 'USAGE', /omit --output with --raw/i],
+    ['raw-replace-name-output', ['replace', `--raw=${core}/configmaps/selected`, '-f', passthroughFile, '--output=name'], 'USAGE', /omit --output with --raw/i],
+    ['raw-delete-name-output', ['delete', `--raw=${core}/configmaps/selected`, '-o', 'name'], 'USAGE', /omit --output with --raw/i],
     ['secret-json-output', ['patch', 'secret', 'selected', '-n', ns, '--type=merge', '-p', '{}', '-ojson'], 'USAGE', /--output=name/],
     ['short-verbosity', ['patch', 'secret', 'selected', '-n', ns, '--type=merge', '-p', '{}', '-oname', '-v6'], 'USAGE', /verbosity/],
     ['long-verbosity', ['patch', 'secret', 'selected', '-n', ns, '--type=merge', '-p', '{}', '--v=8'], 'USAGE', /verbosity/],
@@ -370,6 +403,27 @@ export async function checkMutations({ run, check, environment, directory, reque
     const failure = (decode(result.stdout) as { error: { code: string; message: string } }).error;
     assert.equal(failure.code, error);
     assert.match(failure.message, message);
+    assert.equal(requests.length, 0);
+    assert.equal(effects.length, 0);
+  });
+  for (const [name, ...args] of [
+    ['selector', '-l', 'app=selected'],
+    ['field-selector', '--field-selector=metadata.name=selected'],
+    ['all', '--all'],
+    ['all-namespaces', '-A'],
+    ['namespace', '-n', ns],
+    ['grace-period', '--grace-period=5'],
+    ['cascade', '--cascade=foreground'],
+    ['force', '--force'],
+    ['now', '--now'],
+    ['positional-targets', 'configmap', 'selected'],
+  ] as const) await test(`passthrough-write-refused:raw-delete-${name}`, async () => {
+    delete environment.KUBERNETES_AXI_READ_ONLY;
+    const result = await run(['native', '--', 'delete', `--raw=${core}/configmaps`, ...args]);
+    assert.equal(result.code, 2);
+    const failure = (decode(result.stdout) as { error: { code: string; message: string } }).error;
+    assert.equal(failure.code, 'USAGE');
+    assert.match(failure.message, /labelSelector or fieldSelector in the query .* DeleteOptions body/);
     assert.equal(requests.length, 0);
     assert.equal(effects.length, 0);
   });

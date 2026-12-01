@@ -103,9 +103,11 @@ kubernetes-axi --profile <name> native -- create --raw=/api/v1/namespaces/<names
   The method, route and body reach the API as kubectl builds them.
 - Write inputs such as `-f`, `--patch-file`, `--from-file`, `--force` and `--server-side` are accepted for these writes.
   Write file inputs to disk and pass their paths.
-  Use default output or `--output=name`.
-  Use `--dry-run` with ordinary write commands.
-  For raw writes, use `dryRun=All` in the route query for server validation.
+  Ordinary write commands support `--output=name` and `--dry-run`.
+  For raw POST, PUT and bodyless DELETE, set `dryRun=All` in the route query for server validation.
+  When raw DELETE sends a DeleteOptions body, set `"dryRun": ["All"]` in that body.
+  For raw collection deletion, put `labelSelector` or `fieldSelector` in the route query to limit the targets.
+  Pass deletion options such as `gracePeriodSeconds` and `propagationPolicy` in the DeleteOptions body.
 - They run unless `KUBERNETES_AXI_READ_ONLY` is explicitly `true` or `1`; unset, `false` and `0` all allow them.
 - Credential and server overrides, impersonation, TLS bypass, local program execution, Secret output and raw execution, token or proxy routes keep their refusals.
 - Hosted byte sessions keep the guarded workflow for mutations.

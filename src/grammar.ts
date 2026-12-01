@@ -177,12 +177,17 @@ export function parse(args: string[], session = false): Invocation {
     if (['exec', 'attach'].includes(command.path) && flags.has('request-timeout') && flags.get('request-timeout') !== requestTimeout) throw new Failure('USAGE', `--request-timeout must be ${requestTimeout} for ${session ? 'hosted' : 'standalone'} exec/attach; omit it to use the supported execution bound.`, 2);
     const guarded = ['exec', 'attach', 'create token', ...(session ? ['port-forward'] : [])].includes(command.path);
     if (flags.has('raw')) {
-      if (directWrite && flags.has('dry-run')) throw new Failure('USAGE', 'Use dryRun=All in the raw route query for server validation. Omit --dry-run with --raw.', 2);
-      const { effect, resource } = classifyRoute(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
-      if (effect !== 'read') {
-        if (directWrite) refuseReadOnly();
-        else requireWrites();
+      if (directWrite) {
+        if (flags.has('dry-run')) throw new Failure('USAGE', command.path === 'delete'
+          ? 'Omit --dry-run with --raw. Use dryRun=All in the query for a bodyless DELETE. With a DeleteOptions body, set dryRun to ["All"] in that body.'
+          : 'Use dryRun=All in the raw route query for server validation. Omit --dry-run with --raw.', 2);
+        if (flags.has('output')) throw new Failure('USAGE', 'Omit --output with --raw on native writes.', 2);
+        if (command.path === 'delete' && (positionals.length || ['selector', 'field-selector', 'all', 'all-namespaces', 'namespace', 'grace-period', 'cascade', 'force', 'now'].some(name => flags.has(name)))) {
+          throw new Failure('USAGE', 'Raw DELETE takes targets from the route. Use labelSelector or fieldSelector in the query and set deletion options in the DeleteOptions body.', 2);
+        }
       }
+      const { effect, resource } = classifyRoute(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
+      if (!directWrite && effect !== 'read') requireWrites();
       if (!['read', 'clusterWrite'].includes(effect)) throw new Failure('CAPABILITY_UNAVAILABLE', `Raw ${effect} routes require the corresponding explicit guarded command.`);
       if (resource === 'secrets') throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata.');
     }
