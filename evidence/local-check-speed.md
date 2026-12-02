@@ -47,6 +47,7 @@ About 63 percent of the test stage is `test/b2.ts` and 25 percent is `test/trans
 | After, d2b0145 | 162s | 12.4 / 13.3 |
 | After, c0eaad4 | 164s | 10.5 / 12.7 |
 | After, cd33e39 (npm lifecycle scripts enabled for every job) | 158s | 12.5 / 11.4 |
+| After, 3fdb3e3 (packing jobs in private checkout copies) | 149s | 6.1 / 15.0 |
 
 All pass in under 15 minutes.
 One additional after run at start load 72 took 400s.
@@ -76,6 +77,10 @@ Later commits only add this file, so they do not change the measured behaviour.
 The runner does not set `npm_config_ignore_scripts`, so `npm pack` in `test/b2.ts`, `test/package-contract.ts` and `scripts/verify.py` runs the `prepare` hook as in the serial chain.
 With `prepare` replaced by a command that exits 7, `test/package-contract.ts` passes under `npm_config_ignore_scripts=true` and fails with `Command failed: npm pack` without it.
 Three runs of the runner with hooks enabled under `scripts/netns.ts` all exited 0.
+
+Jobs that run `npm pack`, and so the `prepare` build (`b2` shards, `scripts/verify.py`, `test/package-contract.ts`), work in a temporary copy of the checkout with a symlinked `node_modules` and hardlinked `vendor/`, so concurrent builds never rewrite the `dist/` that other jobs read or pack.
+With `prepare` replaced by a command that deletes `dist/`, sleeps 6s and rebuilds, the previous runner fails (`transport` and `private-files` exit 1) and the isolated runner passes every job.
+One earlier run of the isolated runner at load 28 failed `test/transport.ts:126` (a native `kubectl patch` returned an internal server error) and the immediate rerun passed; `test/transport.ts` runs in the shared checkout, unchanged.
 
 ## Network isolation image
 
