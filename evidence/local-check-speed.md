@@ -40,18 +40,20 @@ About 63 percent of the test stage is `test/b2.ts` and 25 percent is `test/trans
 
 ## Exact check, fresh detached worktrees, `nice -n 5 timeout 20m`, `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1`
 
-| Run | Wall time | One-minute load at start / end |
-|---|---|---|
-| Before, 63746bb | 595s (test stage 575s) | 87.0 / 73.6 |
-| After, df2ccc7 | 231s | 39.6 / 79.8 |
-| After, d2b0145 | 162s | 12.4 / 13.3 |
-| After, c0eaad4 | 164s | 10.5 / 12.7 |
-| After, cd33e39 (npm lifecycle scripts enabled for every job) | 158s | 12.5 / 11.4 |
-| After, 3fdb3e3 (packing jobs in private checkout copies) | 149s | 6.1 / 15.0 |
+Each run below is one execution of the exact check from a new detached worktree, with the one-minute load average read from `/proc/loadavg` every 2 seconds for the whole run and averaged.
+The host is shared, so load comes from other jobs as well as from the check itself.
 
-All pass in under 15 minutes.
-One additional after run at start load 72 took 400s.
-Later commits only add this file, so they do not change the measured behaviour.
+| Run | Isolation tier | Wall time | Mean one-minute load over the run |
+|---|---|---|---|
+| Before, 63746bb | `unshare` | 303s | 3.4 |
+| After, f36eee9 | `unshare` | 189s | 11.7 |
+| Before, 63746bb | Docker image `--network none` | 415s | 27.5 |
+| After, f36eee9 | Docker image `--network none` | 241s | 32.5 |
+
+The Docker tier runs put a failing `unshare` first on `PATH`, so `scripts/netns.ts` falls back to the retained image.
+All four pass in under 15 minutes, and the after runs are faster even at higher mean load.
+One further before run at mean load 26.7 failed in `test/b2.ts` with an `AbortError` from a 15 second `once` timeout, which the concurrent runner does not change.
+Earlier runs during development, recorded as start and end samples only, took 595s (before, 87.0 / 73.6), 231s, 162s, 164s, 158s and 149s (after, loads between 6 and 80), and one after run at start load 72 took 400s.
 
 ## Test names and counts
 
@@ -64,9 +66,9 @@ Later commits only add this file, so they do not change the measured behaviour.
 
 ## Failing then passing proof (fresh worktree of d2b0145)
 
-1. After appending one byte to the cached kubectl, `npm ci --prefer-offline` failed with `Cached pinned binary digest mismatch: kubectl-linux-amd64; remove <cache path> and retry`, exited 1 and wrote no `vendor/`.
+1. (Repeated on f36eee9 with a temporary cache directory: one appended byte gave `Cached pinned binary digest mismatch`, exit 1 and no `vendor/`; the restored file gave exit 0 and populated `vendor/`.) After appending one byte to the cached kubectl, `npm ci --prefer-offline` failed with `Cached pinned binary digest mismatch: kubectl-linux-amd64; remove <cache path> and retry`, exited 1 and wrote no `vendor/`.
 2. After restoring the cache, whose digest is again `4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea`, `npm ci --prefer-offline` exited 0 and populated `vendor/`.
-3. With one assertion in `test/b2.ts` changed, `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 npm test --offline` exited 1 with `failed: b2 shard 2/4 (exit 1)`.
+3. With one assertion in `test/b2.ts` changed, `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 npm test --offline` exited 1 with `failed: b2 shard 2/4 (exit 1)`; repeated on f36eee9 with the expected outcome of the last assertion in `test/b2.ts` replaced, it exited 1 with `failed: b2 shard 3/4 (exit 1)`.
 4. With both restored, the exact check passed in 162s (table above).
 5. Review round fixes in c0eaad4: a verified `vendor/` binary now fills an empty cache, and `test/binary-cache.ts` serves the pinned bytes from a local HTTP server so a miss must reach the download (one request), a forged download is rejected without filling the cache, and a hit or vendored binary makes no request.
    Against the previous `scripts/check-binaries.ts` the new test fails with `a verified vendored binary must populate an empty cache`; against the fixed script it passes, and the exact check passed in 164s with `== binary-cache: exit 0 in 0.5s`.
@@ -80,7 +82,10 @@ Three runs of the runner with hooks enabled under `scripts/netns.ts` all exited 
 
 Jobs that run `npm pack`, and so the `prepare` build (`b2` shards, `scripts/verify.py`, `test/package-contract.ts`), work in a temporary copy of the checkout with a symlinked `node_modules` and hardlinked `vendor/`, so concurrent builds never rewrite the `dist/` that other jobs read or pack.
 With `prepare` replaced by a command that deletes `dist/`, sleeps 6s and rebuilds, the previous runner fails (`transport` and `private-files` exit 1) and the isolated runner passes every job.
-One earlier run of the isolated runner at load 28 failed `test/transport.ts:126` (a native `kubectl patch` returned an internal server error) and the immediate rerun passed; `test/transport.ts` runs in the shared checkout, unchanged.
+One earlier run of the isolated runner at load 28 failed `test/transport.ts:126` (a native `kubectl patch` returned an internal server error) and the immediate rerun passed.
+To test whether the concurrent runner causes this, `test/transport.ts` was run on its own, outside the runner and unchanged from main, four copies at a time next to 28 busy loops on a 24 core host (mean load above 65).
+One of the first four copies failed at `test/transport.ts:126` with the same `Error from server (InternalError)`, so the failure is a property of that test under CPU starvation, not of running it next to other jobs.
+At the loads the check is meant to run at (mean 3.4 to 32.5 above, and the earlier development runs) every run passed.
 
 ## Network isolation image
 
