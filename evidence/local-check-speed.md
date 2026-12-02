@@ -82,10 +82,40 @@ Three runs of the runner with hooks enabled under `scripts/netns.ts` all exited 
 
 Jobs that run `npm pack`, and so the `prepare` build (`b2` shards, `scripts/verify.py`, `test/package-contract.ts`), work in a temporary copy of the checkout with a symlinked `node_modules` and hardlinked `vendor/`, so concurrent builds never rewrite the `dist/` that other jobs read or pack.
 With `prepare` replaced by a command that deletes `dist/`, sleeps 6s and rebuilds, the previous runner fails (`transport` and `private-files` exit 1) and the isolated runner passes every job.
-One earlier run of the isolated runner at load 28 failed `test/transport.ts:126` (a native `kubectl patch` returned an internal server error) and the immediate rerun passed.
-To test whether the concurrent runner causes this, `test/transport.ts` was run on its own, outside the runner and unchanged from main, four copies at a time next to 28 busy loops on a 24 core host (mean load above 65).
-One of the first four copies failed at `test/transport.ts:126` with the same `Error from server (InternalError)`, so the failure is a property of that test under CPU starvation, not of running it next to other jobs.
-At the loads the check is meant to run at (mean 3.4 to 32.5 above, and the earlier development runs) every run passed.
+### Transport failure at load 28: cause and fix
+
+One earlier run of the isolated runner at load 28 failed `test/transport.ts:126` (a native `kubectl patch` returned `Error from server (InternalError)` with an empty body) and the immediate rerun passed.
+Running `test/transport.ts` alone, outside the runner and with only logging added, four copies at a time next to 20 busy loops (load about 25) reproduced it in about half of the runs, so the runner was not the cause.
+
+Cause, found by logging both ends of the host transport bridge in a scratch copy:
+
+1. `src/transport.ts` sent every relay request with Node's `agent: false`, which adds `Connection: close`.
+2. The relay answered as soon as it had the whole `PATCH` and closed its end.
+3. Node's client then issued its last write for the request, an empty `end()` write (the logged writes were 466 header bytes, 28 body bytes and a zero length write), on the closed socket and got `EPIPE`.
+4. That `error` event arrived before the already complete 200 reply was read, so the bridge's error handler answered 502 and kubectl printed `InternalError` for a write the relay had served.
+
+Fix: `src/transport.ts` now sends `connection: keep-alive`, so the relay does not close after one reply, and the default agent still closes the client socket once the reply has been read.
+`test/transport.ts` records the `Connection` header of every relay request and asserts it is `keep-alive`; against the previous `src/transport.ts` that assertion fails (`"connection":"close"`), against the fix `test/transport.ts` passes.
+
+Reliability under load, same stress as above (four standalone copies of `test/transport.ts` next to 20 busy loops, load about 25 to 28):
+
+| Code | Standalone copies run | Failed at the native `kubectl patch` |
+|---|---|---|
+| Before the fix (with logging added) | 16 | 8 |
+| After the fix | 24 | 0 |
+
+The exact check at 7fc4209, fresh detached worktrees, 14 to 24 busy loops added so the load is at or above the load-28 range:
+
+| Run | Isolation tier | Wall time | Mean one-minute load |
+|---|---|---|---|
+| 7fc4209 | `unshare` | 188s | 27.3 |
+| 7fc4209 | Docker image | 177s | 20.0 |
+| 7fc4209 | `unshare` | 174s | 19.3 |
+| 7fc4209 | `unshare` | 531s | 27.0 |
+| 7fc4209 | Docker image | 254s | 30.9 |
+
+All five pass, with the test names and counts unchanged.
+The 531s run shared the host with heavy jobs from other users and is the slowest observed; it is still under the 15 minute target.
 
 ## Network isolation image
 
