@@ -61,8 +61,11 @@ const isolate = (): string | undefined => {
   }
   const dockerfile = readFileSync(join(root, 'scripts/netns.Dockerfile'));
   const image = `kubernetes-axi-netns:${createHash('sha256').update(dockerfile).digest('hex').slice(0, 12)}`;
-  const docker = failure('docker', ['info', '--format', '{{.ServerVersion}}'])
-    ?? (failure('docker', ['image', 'inspect', image]) && failure('docker', ['build', '--tag', image, '-'], dockerfile));
+  const build = (): string | undefined => {
+    const reason = failure('docker', ['build', '--tag', image, '-'], dockerfile);
+    return reason && `image ${image} is missing and docker build failed (${reason}); the build installs packages from live mirrors, so rerun it with working network and DNS: docker build --tag ${image} - < scripts/netns.Dockerfile`;
+  };
+  const docker = failure('docker', ['info', '--format', '{{.ServerVersion}}']) ?? (failure('docker', ['image', 'inspect', image]) ? build() : undefined);
   if (docker) return `unshare unavailable (${unshare}); docker unavailable (${docker})`;
   const cache = spawnSync('npm', ['config', 'get', 'cache'], { encoding: 'utf8' });
   const cacheError = failureReason('npm config get cache', cache);

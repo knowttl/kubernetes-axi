@@ -162,7 +162,12 @@ const run = async (args: string[], executable = cli, cwd?: string): Promise<{ co
   try { const result = await execute('node', [executable, ...args], { cwd, env: environment, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }); return { code: 0, ...result }; }
   catch (error) { const result = error as { code: number; stdout: string; stderr: string }; return { code: result.code, stdout: result.stdout, stderr: result.stderr }; }
 };
+const shardArgument = process.argv.indexOf('--shard');
+const [shardIndex, shardCount] = shardArgument >= 0 ? process.argv[shardArgument + 1]!.split('/').map(Number) as [number, number] : [0, 1];
+assert(Number.isInteger(shardIndex) && Number.isInteger(shardCount) && shardCount > 0 && shardIndex >= 0 && shardIndex < shardCount, '--shard expects <index>/<count>');
+let ordinal = 0;
 const check = async (id: string, test: () => Promise<void>): Promise<void> => {
+  if (ordinal++ % shardCount !== shardIndex) return;
   const filter = process.argv.indexOf('--case');
   if (filter >= 0 && !new RegExp(process.argv[filter + 1]!).test(id)) return;
   requests.length = 0; override = undefined; variant = '';
