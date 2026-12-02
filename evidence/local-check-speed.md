@@ -46,6 +46,7 @@ About 63 percent of the test stage is `test/b2.ts` and 25 percent is `test/trans
 | After, df2ccc7 | 231s | 39.6 / 79.8 |
 | After, d2b0145 | 162s | 12.4 / 13.3 |
 | After, c0eaad4 | 164s | 10.5 / 12.7 |
+| After, cd33e39 (npm lifecycle scripts enabled for every job) | 158s | 12.5 / 11.4 |
 
 All pass in under 15 minutes.
 One additional after run at start load 72 took 400s.
@@ -71,6 +72,10 @@ Later commits only add this file, so they do not change the measured behaviour.
 6. `test/binary-cache.ts` ran inside that passing check as `== binary-cache: exit 0 in 0.4s` and prints `Pinned binary cache passed: miss falls back to download, hit installs offline, tampered cache and vendor files are rejected`.
 7. Disabling the cached-digest check in `scripts/check-binaries.ts` makes `test/binary-cache.ts` fail with `a cached file with a different digest must be rejected`, and restoring it makes the test pass.
 8. With stubbed `unshare` and `docker` commands whose build fails, `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 node scripts/netns.ts true` exits 2 and prints the exact `docker build --tag <image> - < scripts/netns.Dockerfile` command.
+
+The runner does not set `npm_config_ignore_scripts`, so `npm pack` in `test/b2.ts`, `test/package-contract.ts` and `scripts/verify.py` runs the `prepare` hook as in the serial chain.
+With `prepare` replaced by a command that exits 7, `test/package-contract.ts` passes under `npm_config_ignore_scripts=true` and fails with `Command failed: npm pack` without it.
+Three runs of the runner with hooks enabled under `scripts/netns.ts` all exited 0.
 
 ## Network isolation image
 
