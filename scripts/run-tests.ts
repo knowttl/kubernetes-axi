@@ -29,7 +29,7 @@ const run = (job: Job): Promise<Outcome> => new Promise(done => {
   const chunks: Buffer[] = [];
   const child = spawn(job.command, job.args, {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, npm_config_ignore_scripts: 'true', ...job.environment },
+    env: { ...process.env, ...job.environment },
   });
   child.stdout.on('data', chunk => chunks.push(chunk));
   child.stderr.on('data', chunk => chunks.push(chunk));
