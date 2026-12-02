@@ -23,12 +23,12 @@ const nativeConfig = { apiVersion: 'v1', kind: 'Config', clusters: [{ name: 'sel
 writeFileSync(native, JSON.stringify(nativeConfig), { mode: 0o600 });
 const environment: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('KUBERNETES_AXI_'))),
   KUBERNETES_AXI_CONFIG: config, SYNTHETIC_TOKEN: 'synthetic-token', SAME_TOKEN: 'synthetic-token', OTHER_TOKEN: 'different-token', KUBERNETES_AXI_READ_ONLY: 'false', TMPDIR: directory, XDG_CONFIG_HOME: directory };
-const calls: { method: string; path: string; host: string; authorization: string; proxyAuthorization: string | undefined }[] = [];
+const calls: { method: string; path: string; host: string; authorization: string; proxyAuthorization: string | undefined; connection: string | undefined }[] = [];
 let refusal = false;
 let redirect = false;
 let holding = false;
 const relay = createServer((incoming, response) => {
-  calls.push({ method: incoming.method!, path: incoming.url!, host: incoming.headers.host!, authorization: incoming.headers.authorization!, proxyAuthorization: incoming.headers['proxy-authorization'] });
+  calls.push({ method: incoming.method!, path: incoming.url!, host: incoming.headers.host!, authorization: incoming.headers.authorization!, proxyAuthorization: incoming.headers['proxy-authorization'], connection: incoming.headers.connection });
   if (holding) return;
   if (refusal) { response.writeHead(502).end(); return; }
   if (redirect) { response.writeHead(302, { location: origin + '/bypass' }).end(); return; }
@@ -125,6 +125,7 @@ try {
   environment.KUBERNETES_AXI_READ_ONLY = 'false';
   assert.equal(patched.code, 0, patched.stdout + patched.stderr);
   assert(calls.some(call => call.method === 'PATCH' && call.path.split('?')[0] === '/api/v1/namespaces/synthetic-b3/configmaps/absent' && call.authorization === 'Bearer synthetic-token'), JSON.stringify(calls));
+  assert(calls.every(call => call.connection === 'keep-alive'), JSON.stringify(calls));
   const relayedRead = await run(['native', '--', 'get', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/absent'], alias);
   assert.equal(JSON.parse(relayedRead.stdout).data.value, 'patched');
   const second = await output(['prepare', '--', 'delete', 'configmap', 'absent', '-n', 'synthetic-b3', '--wait=false'], alias);

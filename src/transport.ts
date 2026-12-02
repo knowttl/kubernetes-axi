@@ -49,7 +49,7 @@ export class ClusterTransport {
     if (url.protocol !== 'https:') throw new Failure('CONFIG_INVALID', 'Host transport requires the original HTTPS cluster URL.');
     if (this.host.endpoint && new URL(this.host.endpoint).origin !== url.origin) throw new Failure('HOST_TRANSPORT_UNAVAILABLE', 'Host transport capabilities require the original cluster endpoint.');
     return httpRequest({ socketPath: this.host.socketPath, path: url.pathname + url.search, method: options.method,
-      signal: options.signal, agent: false, headers: { ...options.headers, host: url.host } }, callback);
+      signal: options.signal, agent: false, headers: { ...options.headers, host: url.host, connection: 'keep-alive' } }, callback);
   }
 
   async kubectl<T extends TransportConfig>(config: T, signal: AbortSignal, redactor: Redactor, writes = false): Promise<{ config: T; prefix?: string; close: () => Promise<void> }> {
