@@ -45,6 +45,7 @@ About 63 percent of the test stage is `test/b2.ts` and 25 percent is `test/trans
 | Before, 63746bb | 595s (test stage 575s) | 87.0 / 73.6 |
 | After, df2ccc7 | 231s | 39.6 / 79.8 |
 | After, d2b0145 | 162s | 12.4 / 13.3 |
+| After, c0eaad4 | 164s | 10.5 / 12.7 |
 
 All pass in under 15 minutes.
 One additional after run at start load 72 took 400s.
@@ -65,9 +66,11 @@ Later commits only add this file, so they do not change the measured behaviour.
 2. After restoring the cache, whose digest is again `4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea`, `npm ci --prefer-offline` exited 0 and populated `vendor/`.
 3. With one assertion in `test/b2.ts` changed, `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 npm test --offline` exited 1 with `failed: b2 shard 2/4 (exit 1)`.
 4. With both restored, the exact check passed in 162s (table above).
-5. `test/binary-cache.ts` ran inside that passing check as `== binary-cache: exit 0 in 0.4s` and prints `Pinned binary cache passed: miss falls back to download, hit installs offline, tampered cache and vendor files are rejected`.
-6. Disabling the cached-digest check in `scripts/check-binaries.ts` makes `test/binary-cache.ts` fail with `a cached file with a different digest must be rejected`, and restoring it makes the test pass.
-7. With stubbed `unshare` and `docker` commands whose build fails, `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 node scripts/netns.ts true` exits 2 and prints the exact `docker build --tag <image> - < scripts/netns.Dockerfile` command.
+5. Review round fixes in c0eaad4: a verified `vendor/` binary now fills an empty cache, and `test/binary-cache.ts` serves the pinned bytes from a local HTTP server so a miss must reach the download (one request), a forged download is rejected without filling the cache, and a hit or vendored binary makes no request.
+   Against the previous `scripts/check-binaries.ts` the new test fails with `a verified vendored binary must populate an empty cache`; against the fixed script it passes, and the exact check passed in 164s with `== binary-cache: exit 0 in 0.5s`.
+6. `test/binary-cache.ts` ran inside that passing check as `== binary-cache: exit 0 in 0.4s` and prints `Pinned binary cache passed: miss falls back to download, hit installs offline, tampered cache and vendor files are rejected`.
+7. Disabling the cached-digest check in `scripts/check-binaries.ts` makes `test/binary-cache.ts` fail with `a cached file with a different digest must be rejected`, and restoring it makes the test pass.
+8. With stubbed `unshare` and `docker` commands whose build fails, `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 node scripts/netns.ts true` exits 2 and prints the exact `docker build --tag <image> - < scripts/netns.Dockerfile` command.
 
 ## Network isolation image
 
