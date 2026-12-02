@@ -87,7 +87,15 @@ const fallbackCases = [
   'src/metadata-pin.ts',
   'src/transport.ts',
   'test/b3.ts',
+  'test/b4.ts',
+  'test/b12.ts',
+  'test/remote.ts',
+  'test/port-forward.ts',
   'test/private-delivery.ts',
+  'test/local-program.ts',
+  'test/credential-helper.ts',
+  'test/private-write.ts',
+  'test/fake_api.py',
   'test/fixtures/verifier-child.ts',
   'evidence/fixture-hashes.json',
   'evidence/fixtures/P-001.json',
@@ -102,6 +110,7 @@ for (const file of fallbackCases) {
   assert.equal(plan.runLint, true, file);
   assert.equal(plan.useNetns, true, file);
   assert(plan.jobs.includes('b2') && plan.jobs.includes('transport') && plan.jobs.includes('verify-b11'), file);
+  assert(!plan.jobs.includes('selective-tests'), file);
 }
 
 for (const transitiveCore of ['src/identity-binding.ts', 'src/byte-process.ts']) {
@@ -153,6 +162,12 @@ assert.deepEqual(privateFilesTest.jobs, ['private-files']);
 assert.equal(privateFilesTest.runBuild, true);
 assert.equal(privateFilesTest.useNetns, false);
 
+const selectiveTestFile = planFor(['test/selective-tests.ts']);
+assert.equal(selectiveTestFile.mode, 'selective');
+assert.deepEqual(selectiveTestFile.jobs, ['selective-tests']);
+assert.equal(selectiveTestFile.runBuild, false);
+assert.equal(selectiveTestFile.useNetns, false);
+
 const tempRepo = mkdtempSync(join(tmpdir(), 'kubernetes-axi-selective-'));
 const git = (...args: string[]): void => {
   execFileSync('git', args, { cwd: tempRepo, stdio: 'ignore' });
@@ -162,8 +177,10 @@ try {
   git('config', 'user.email', 'test@example.invalid');
   git('config', 'user.name', 'Test User');
   mkdirSync(join(tempRepo, 'scripts'), { recursive: true });
+  mkdirSync(join(tempRepo, 'docs'), { recursive: true });
   writeFileSync(join(tempRepo, 'README.md'), 'initial\n');
   writeFileSync(join(tempRepo, 'scripts/verify-b5.ts'), 'export {};\n');
+  writeFileSync(join(tempRepo, 'tsconfig.tools.json'), '{"compilerOptions":{"noEmit":true}}\n');
   git('add', '.');
   git('commit', '-m', 'base');
   git('branch', 'base-ref');
@@ -180,6 +197,15 @@ try {
 
   writeFileSync(join(tempRepo, 'README.md'), 'updated\n');
   assert.equal(planRepo().mode, 'docs-only');
+  git('checkout', '--', 'README.md');
+
+  git('mv', 'tsconfig.tools.json', 'docs/tools.md');
+  git('commit', '-m', 'rename shared config to docs path');
+  const renamePlan = planRepo();
+  assert.equal(renamePlan.mode, 'full');
+  assert(renamePlan.changedFiles.includes('tsconfig.tools.json'));
+  assert(renamePlan.changedFiles.includes('docs/tools.md'));
+  git('reset', '--hard', 'base-ref');
 
   writeFileSync(join(tempRepo, 'scripts/verify-b5.ts'), 'export const changed = 1;\n');
   const leafGitPlan = planRepo();
@@ -190,7 +216,7 @@ try {
   assert.equal(planRepo().mode, 'full');
 
   assert.equal(planRepo('refs/heads/does-not-exist').mode, 'full');
-  console.log('Selective test planner passed: docs-only, leaf selection, transitive imports, full-suite fallbacks and git diff detection verified');
+  console.log('Selective test planner passed: docs-only, leaf selection, transitive imports, full-suite fallbacks, renames and git diff detection verified');
 } finally {
   rmSync(tempRepo, { recursive: true, force: true });
 }

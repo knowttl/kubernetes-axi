@@ -46,7 +46,6 @@ const allJobs: Job[] = [
   { group: 'binary-cache', name: 'binary-cache', command: 'node', args: ['test/binary-cache.ts'] },
   { group: 'private-files', name: 'private-files', command: 'node', args: ['test/private-files.ts'] },
   { group: 'verification-report', name: 'verification-report', command: 'node', args: ['test/verification-report.ts'] },
-  { group: 'selective-tests', name: 'selective-tests', command: 'node', args: ['test/selective-tests.ts'] },
 ];
 const validGroups = new Set(allJobs.map(job => job.group));
 if (requestedGroups) {

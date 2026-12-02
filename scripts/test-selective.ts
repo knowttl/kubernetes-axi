@@ -52,7 +52,15 @@ const fullSuiteFallbackExact = new Set([
   'src/metadata-pin.ts',
   'src/transport.ts',
   'test/b3.ts',
+  'test/b4.ts',
+  'test/b12.ts',
+  'test/remote.ts',
+  'test/port-forward.ts',
   'test/private-delivery.ts',
+  'test/local-program.ts',
+  'test/credential-helper.ts',
+  'test/private-write.ts',
+  'test/fake_api.py',
   'evidence/fixture-hashes.json',
 ]);
 
@@ -80,23 +88,16 @@ const fileJobs: Record<string, string[]> = {
   'third-party/kubectl-LICENSE.txt': ['package-contract'],
   'test/binary-cache.ts': ['binary-cache'],
   'test/private-files.ts': ['private-files'],
-  'test/private-write.ts': ['private-files'],
   'test/verification-report.ts': ['verification-report'],
   'test/package-contract.ts': ['package-contract'],
   'test/transport.ts': ['transport'],
   'test/transport-tls.ts': ['transport'],
   'test/b11.py': ['verify-b11'],
-  'test/fake_api.py': ['verify-b11'],
   'test/b2.ts': ['b2'],
-  'test/b4.ts': ['b2'],
-  'test/remote.ts': ['b2'],
-  'test/port-forward.ts': ['b2'],
-  'test/local-program.ts': ['b2'],
-  'test/credential-helper.ts': ['b2'],
   'test/selective-tests.ts': ['selective-tests'],
 };
 
-const jobOrder = [
+const suiteJobOrder = [
   'b2',
   'transport',
   'generate-metadata',
@@ -106,6 +107,10 @@ const jobOrder = [
   'binary-cache',
   'private-files',
   'verification-report',
+];
+
+const jobOrder = [
+  ...suiteJobOrder,
   'selective-tests',
 ];
 
@@ -175,7 +180,7 @@ const gitChangedFiles = (repoRoot: string, base: string): { files?: string[]; er
     return { error: `cannot resolve merge-base against ${base}` };
   }
   const commit = mergeBase.stdout.trim();
-  const diff = spawnSync('git', ['diff', '--name-only', commit], { cwd: repoRoot, encoding: 'utf8' });
+  const diff = spawnSync('git', ['diff', '--no-renames', '--name-only', commit], { cwd: repoRoot, encoding: 'utf8' });
   if (diff.status !== 0) {
     return { error: `git diff failed against ${base}` };
   }
@@ -223,7 +228,7 @@ const computePlan = (repoRoot: string, base: string, changedFiles: string[]): Pl
       reason: `shared/core fallback matched: ${directFallbacks.join(', ')}`,
       base,
       changedFiles,
-      jobs: [...jobOrder],
+      jobs: [...suiteJobOrder],
       runBuild: true,
       runLint: true,
       useNetns: true,
@@ -246,7 +251,7 @@ const computePlan = (repoRoot: string, base: string, changedFiles: string[]): Pl
           reason: `transitive import reaches shared/core file: ${dependent}`,
           base,
           changedFiles,
-          jobs: [...jobOrder],
+          jobs: [...suiteJobOrder],
           runBuild: true,
           runLint: true,
           useNetns: true,
@@ -267,7 +272,7 @@ const computePlan = (repoRoot: string, base: string, changedFiles: string[]): Pl
         reason: `unmapped file: ${file}`,
         base,
         changedFiles,
-        jobs: [...jobOrder],
+        jobs: [...suiteJobOrder],
         runBuild: true,
         runLint: true,
         useNetns: true,
@@ -323,7 +328,7 @@ if (filesFlagIndex >= 0) {
       reason: changed.error,
       base,
       changedFiles: [],
-      jobs: [...jobOrder],
+      jobs: [...suiteJobOrder],
       runBuild: true,
       runLint: true,
       useNetns: true,
@@ -363,12 +368,23 @@ if (plan.runLint) {
   if (lintStatus !== 0) process.exit(lintStatus);
 }
 
-const runnerArgs = ['scripts/run-tests.ts', '--skip-build'];
-if (plan.mode === 'selective') {
-  runnerArgs.push('--only', plan.jobs.join(','));
+const runSelectiveTests = plan.jobs.includes('selective-tests')
+  || plan.changedFiles.includes('scripts/test-selective.ts')
+  || plan.changedFiles.includes('test/selective-tests.ts');
+const suiteJobs = plan.jobs.filter(job => job !== 'selective-tests');
+
+let testStatus = 0;
+if (plan.mode === 'full' || suiteJobs.length > 0) {
+  const runnerArgs = ['scripts/run-tests.ts', '--skip-build'];
+  if (plan.mode === 'selective') {
+    runnerArgs.push('--only', suiteJobs.join(','));
+  }
+  testStatus = plan.useNetns
+    ? runStep('node', ['scripts/netns.ts', 'node', ...runnerArgs], repoRoot)
+    : runStep('node', runnerArgs, repoRoot);
 }
-const testStatus = plan.useNetns
-  ? runStep('node', ['scripts/netns.ts', 'node', ...runnerArgs], repoRoot)
-  : runStep('node', runnerArgs, repoRoot);
+if (testStatus === 0 && runSelectiveTests) {
+  testStatus = runStep('node', ['test/selective-tests.ts'], repoRoot);
+}
 console.log(`selective: finished in ${((performance.now() - started) / 1000).toFixed(1)}s (exit ${testStatus})`);
 process.exit(testStatus);
