@@ -19,6 +19,7 @@ const jobs: Job[] = [
   { name: 'verify B1.1', command: 'python3', args: ['scripts/verify.py', 'task', 'B1.1', '--mode', 'offline', '--pack', 'evidence'] },
   { name: 'package-contract', command: 'node', args: ['test/package-contract.ts'] },
   { name: 'generate-protobuf', command: 'node', args: ['scripts/generate-protobuf.ts', '--check'], environment: offline },
+  { name: 'binary-cache', command: 'node', args: ['test/binary-cache.ts'] },
   { name: 'private-files', command: 'node', args: ['test/private-files.ts'] },
   { name: 'verification-report', command: 'node', args: ['test/verification-report.ts'] },
 ];
