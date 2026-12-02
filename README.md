@@ -412,7 +412,7 @@ For B5.2 with `--artium`, private hygiene runs when `ARTIUM_AXI_HYGIENE_DENY_LIS
 Container acceptance requires separate owner evidence and remains pending in the verifier.
 
 - For offline builds, place the official kubectl binaries named in [kubectl-pins.json](kubectl-pins.json) in `vendor/` before installing; the build checks their SHA256 digests and otherwise downloads only from the pinned official URL.
-  A verified download is also cached as `kubernetes-axi/kubectl/<sha256>` below `$XDG_CACHE_HOME` or `~/.cache`.
+  A verified download or verified `vendor/` binary is also cached as `kubernetes-axi/kubectl/<sha256>` below `$XDG_CACHE_HOME` or `~/.cache`.
   Later builds in fresh worktrees reuse that cache without network access, check the digest on every use and refuse a cached file whose digest differs.
 - `npm test` runs the independent test files and four shards of the native harness concurrently through `scripts/run-tests.ts`.
   Run the harness alone with `node test/b2.ts --shard <index>/<count>` to execute one deterministic slice of its cases.
