@@ -415,6 +415,7 @@ Container acceptance requires separate owner evidence and remains pending in the
   A verified download or verified `vendor/` binary is also cached as `kubernetes-axi/kubectl/<sha256>` below `$XDG_CACHE_HOME` or `~/.cache`.
   Later builds in fresh worktrees reuse that cache without network access, check the digest on every use and refuse a cached file whose digest differs.
 - `npm test` runs the independent test files and four shards of the native harness concurrently through `scripts/run-tests.ts`.
+  Jobs that run `npm pack`, and with it the `prepare` build, work in their own temporary copy of the checkout, so concurrent builds never rewrite `dist/` that another job reads or packs.
   Run the harness alone with `node test/b2.ts --shard <index>/<count>` to execute one deterministic slice of its cases.
 - `npm test` and the Linux verifier use `scripts/netns.ts` to run the checks and their descendants in a loopback-only network namespace.
   The helper reuses a namespace that contains only loopback and brings the interface up if needed.
