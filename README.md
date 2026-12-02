@@ -412,6 +412,10 @@ For B5.2 with `--artium`, private hygiene runs when `ARTIUM_AXI_HYGIENE_DENY_LIS
 Container acceptance requires separate owner evidence and remains pending in the verifier.
 
 - For offline builds, place the official kubectl binaries named in [kubectl-pins.json](kubectl-pins.json) in `vendor/` before installing; the build checks their SHA256 digests and otherwise downloads only from the pinned official URL.
+  A verified download is also cached as `kubernetes-axi/kubectl/<sha256>` below `$XDG_CACHE_HOME` or `~/.cache`.
+  Later builds in fresh worktrees reuse that cache without network access, check the digest on every use and refuse a cached file whose digest differs.
+- `npm test` runs the independent test files and four shards of the native harness concurrently through `scripts/run-tests.ts`.
+  Run the harness alone with `node test/b2.ts --shard <index>/<count>` to execute one deterministic slice of its cases.
 - `npm test` and the Linux verifier use `scripts/netns.ts` to run the checks and their descendants in a loopback-only network namespace.
   The helper reuses a namespace that contains only loopback and brings the interface up if needed.
   Otherwise it tries `unshare` to create a user and network namespace with loopback up.
@@ -419,6 +423,7 @@ Container acceptance requires separate owner evidence and remains pending in the
   When the image is absent, Docker builds it before starting the checks using [scripts/netns.Dockerfile](scripts/netns.Dockerfile), which uses the Linux x64 Node distribution and Ubuntu 24.04 packages for Python and OpenSSL.
   The Docker tier requires access to a rootful daemon, for example through the `docker` group, because the container uses the host UID and GID to write to the checkout and caches.
   Keep the Docker `--pack` path under the mounted checkout or working directory.
+  If the image is absent and cannot be built because the host has no working network or DNS, the helper prints the exact `docker build` command to run once with network access.
   Populate the host npm cache reported by `npm config get cache` before running offline checks.
   The container mounts that cache and the Go directories reported by `go env` when those paths exist on the host.
   The Go checks need cached modules and a self-contained `GOROOT`, such as the official go.dev tarball, because some distribution packages link sources and headers outside that directory.
