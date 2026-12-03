@@ -36,7 +36,7 @@
     "build": "node scripts/check-binaries.ts && tsc",
     "lint": "tsc --noEmit && tsc -p tsconfig.tools.json && node scripts/check-network.ts",
     "test": "node scripts/netns.ts node scripts/run-tests.ts",
-    "test:selective": "npm run check",
+    "test:selective": "KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 npm run check",
     "generate:metadata": "node scripts/generate-metadata.ts",
     "check:metadata": "GOPROXY=off node scripts/generate-metadata.ts --check",
     "check": "npm run lint && npm test"
