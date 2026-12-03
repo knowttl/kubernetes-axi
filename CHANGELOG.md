@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.8](https://github.com/knowttl/kubernetes-axi/compare/kubernetes-axi-v0.1.7...kubernetes-axi-v0.1.8) (2026-12-03)
+
+
+### Performance Improvements
+
+* cache pinned kubectl and run local checks concurrently ([#69](https://github.com/knowttl/kubernetes-axi/issues/69)) ([d833c73](https://github.com/knowttl/kubernetes-axi/commit/d833c734a56eab5334c0a7f83f29c44e6c860cca))
+
 ## [0.1.7](https://github.com/knowttl/kubernetes-axi/compare/kubernetes-axi-v0.1.6...kubernetes-axi-v0.1.7) (2026-12-01)
 
 
