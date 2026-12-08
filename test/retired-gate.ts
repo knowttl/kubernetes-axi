@@ -37,3 +37,14 @@ test('check script installs dependencies offline before linting and testing', ()
   assert.equal(scripts.precheck, 'npm ci --offline');
   assert.equal(scripts.check, 'npm run lint && npm test');
 });
+
+test('readme documents the precheck install step that check runs first', () => {
+  const readme = readFileSync(resolve(root, 'README.md'), 'utf8');
+  assert.match(readme, /precheck/);
+  assert.match(readme, /npm ci --offline/);
+});
+
+test('guard does not pin readme gate wording to a literal phrase', () => {
+  const source = readFileSync(import.meta.filename, 'utf8');
+  assert.doesNotMatch(source, /includes\(['"]merge gate/);
+});
