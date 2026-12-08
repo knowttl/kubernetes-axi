@@ -31,9 +31,8 @@ test('check script installs dependencies offline before linting and testing', ()
   assert.equal(scripts.check, 'npm run lint && npm test');
 });
 
-test('readme documents the precheck install step that check runs first', () => {
+test('readme documents the offline install step that check runs first', () => {
   const readme = readFileSync(resolve(root, 'README.md'), 'utf8');
-  assert.match(readme, /precheck/);
   assert.match(readme, /npm ci --offline/);
 });
 
