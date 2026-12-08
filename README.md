@@ -431,7 +431,7 @@ Container acceptance requires separate owner evidence and remains pending in the
   The Go checks need cached modules and a self-contained `GOROOT`, such as the official go.dev tarball, because some distribution packages link sources and headers outside that directory.
   If the host Go build cache directory does not exist, Go uses its container-local default.
   When the helper reports isolation unavailable, `npm test` prints `netns: skipped` with the reason and exits 0.
-  Set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` for exit 2 with `netns: unavailable`, as the no-mistakes test step does.
+  Set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` for exit 2 with `netns: unavailable`, as the maintainer merge gate does when it runs `npm run check`.
   The Linux verifier requires isolation and reports that diagnostic as pending (exit 2).
   Kubernetes command journeys fake only the external Kubernetes API, through a verified TLS loopback server with synthetic identities.
   Verifier-report regression tests substitute child verifier reports to check completed, omitted, failed and missing hosted results.
