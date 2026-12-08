@@ -39,7 +39,6 @@
     "test:selective": "KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 npm run check",
     "generate:metadata": "node scripts/generate-metadata.ts",
     "check:metadata": "GOPROXY=off node scripts/generate-metadata.ts --check",
-    "precheck": "npm ci --offline",
     "check": "npm run lint && npm test"
   },
   "dependencies": {
