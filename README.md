@@ -398,6 +398,8 @@ python3 scripts/verify.py task B5.1 --mode offline --pack evidence
 python3 scripts/verify.py task B5.2 --mode offline --pack evidence
 ```
 
+`npm run check` first runs the `precheck` script, which restores dependencies with `npm ci --offline`, then lint and the full test suite.
+
 The verifier uses Python 3; use `python3` on Linux hosts without a `python` alias.
 B5.1 verifies the reduced 0.1.x boundary: interactive and standalone-streaming requests refuse before effects, while bounded execution and offline native client/config commands remain available.
 B5.2 runs cumulative package journeys, strict types and generated-contract checks.
