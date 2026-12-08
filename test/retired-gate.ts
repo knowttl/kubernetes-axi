@@ -41,3 +41,8 @@ test('guard does not pin readme gate wording to a literal phrase', () => {
   const source = readFileSync(import.meta.filename, 'utf8');
   assert.doesNotMatch(source, /includes\(['"]merge gate/);
 });
+
+test('guard does not require the literal word precheck in the readme', () => {
+  const source = readFileSync(import.meta.filename, 'utf8');
+  assert.doesNotMatch(source, /match\(readme, \/precheck\//);
+});
