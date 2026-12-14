@@ -398,6 +398,8 @@ python3 scripts/verify.py task B5.1 --mode offline --pack evidence
 python3 scripts/verify.py task B5.2 --mode offline --pack evidence
 ```
 
+`npm run check` first runs the `precheck` script, which restores dependencies with `npm ci --offline`, then lint and the full test suite.
+
 The verifier uses Python 3; use `python3` on Linux hosts without a `python` alias.
 B5.1 verifies the reduced 0.1.x boundary: interactive and standalone-streaming requests refuse before effects, while bounded execution and offline native client/config commands remain available.
 B5.2 runs cumulative package journeys, strict types and generated-contract checks.
@@ -431,7 +433,7 @@ Container acceptance requires separate owner evidence and remains pending in the
   The Go checks need cached modules and a self-contained `GOROOT`, such as the official go.dev tarball, because some distribution packages link sources and headers outside that directory.
   If the host Go build cache directory does not exist, Go uses its container-local default.
   When the helper reports isolation unavailable, `npm test` prints `netns: skipped` with the reason and exits 0.
-  Set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` for exit 2 with `netns: unavailable`, as the no-mistakes test step does.
+  Set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` for exit 2 with `netns: unavailable`, as the maintainer merge gate does when it runs `npm run check` alongside an independent review before merge.
   The Linux verifier requires isolation and reports that diagnostic as pending (exit 2).
   Kubernetes command journeys fake only the external Kubernetes API, through a verified TLS loopback server with synthetic identities.
   Verifier-report regression tests substitute child verifier reports to check completed, omitted, failed and missing hosted results.
