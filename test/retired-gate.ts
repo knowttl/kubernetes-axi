@@ -5,13 +5,13 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { test } from 'node:test';
 
 const root = resolve(import.meta.dirname, '..');
-const gateName = /(?<![.\w/-])no-mistakes(?![\w-])/i;
+const gateName = /(?<![\w/-])no-mistakes(?![\w-])/i;
 
 function markdownUnder(directory: string, repoRoot: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return path === join(repoRoot, 'docs', 'design') ? [] : markdownUnder(path, repoRoot);
-    return entry.name.endsWith('.md') && !/^CHANGELOG/i.test(entry.name) ? [path] : [];
+    return /\.(md|markdown)$/i.test(entry.name) && !/^CHANGELOG(\.[^.]+)?$/i.test(entry.name) ? [path] : [];
   });
 }
 
