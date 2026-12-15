@@ -49,7 +49,7 @@ try {
   for (const target of Object.values(manifest.bin)) assert.ok(files.includes(target), `Missing bin target: ${target}`);
 
   const prefix = join(directory, 'install');
-  run('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', prefix, archive], directory);
+  run('node', [join(root, 'scripts/install-package.ts'), prefix, archive, '--ignore-scripts'], directory);
   const require = createRequire(join(prefix, 'package.json'));
   const installedRoot = join(prefix, 'node_modules', manifest.name);
   assert.equal(await realpath(require.resolve(`${manifest.name}/package.json`)), join(installedRoot, 'package.json'));

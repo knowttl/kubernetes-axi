@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const b2Shards = 4;
 const concurrency = 4;
+const jobTimeoutMs = 600_000;
 
 interface Job { name: string; command: string; args: string[]; environment?: NodeJS.ProcessEnv; isolated?: boolean }
 interface Outcome { job: Job; status: number; output: string; seconds: number }
@@ -47,14 +48,33 @@ const run = (job: Job): Promise<Outcome> => new Promise(done => {
   const chunks: Buffer[] = [];
   const child = spawn(job.command, job.args, {
     cwd: job.isolated ? checkout(job.name) : root, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ...job.environment },
+    env: { ...process.env, ...job.environment }, detached: true,
   });
+  // Kill the whole job group, including descendants that may hold the output pipes open.
+  const deadline = setTimeout(() => {
+    chunks.push(Buffer.from(`\n${job.name} timed out after ${jobTimeoutMs / 1000}s\n`));
+    if (child.pid) {
+      try { process.kill(-child.pid, 'SIGKILL'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+    }
+    finish(124);
+  }, jobTimeoutMs);
   child.stdout.on('data', chunk => chunks.push(chunk));
   child.stderr.on('data', chunk => chunks.push(chunk));
-  const finish = (status: number): void => done({ job, status, output: Buffer.concat(chunks).toString('utf8'), seconds: (performance.now() - started) / 1000 });
+  const finish = (status: number): void => {
+    clearTimeout(deadline);
+    done({ job, status, output: Buffer.concat(chunks).toString('utf8'), seconds: (performance.now() - started) / 1000 });
+  };
   child.on('error', error => { chunks.push(Buffer.from(`${error.message}\n`)); finish(1); });
   child.on('close', code => finish(code ?? 1));
 });
+
+const suite = await run({ name: 'suite-complete', command: 'node', args: ['test/suite-complete.ts', ...jobs.map(job => job.args[0]!)] });
+process.stdout.write(suite.output);
+if (suite.status !== 0) {
+  rmSync(scratch, { recursive: true, force: true });
+  process.exit(suite.status);
+}
 
 const outcomes: Outcome[] = [];
 const queue = [...jobs];
