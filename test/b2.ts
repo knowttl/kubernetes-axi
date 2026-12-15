@@ -137,7 +137,7 @@ const npm = 'npm';
 const packed = JSON.parse(execFileSync(npm, ['pack', '--offline', '--json', '--pack-destination', directory], { cwd: root, encoding: 'utf8' }));
 const hooks = ['.claude/settings.json', '.codex/hooks.json', '.config/opencode/plugins/session.ts'];
 for (const path of hooks) { mkdirSync(join(directory, path, '..'), { recursive: true }); writeFileSync(join(directory, path), 'synthetic-user-owned-hook\n'); }
-execFileSync(npm, ['install', '--offline', '--prefix', prefix, '--no-audit', '--no-fund', join(directory, packed[0].filename)], { stdio: 'pipe',
+execFileSync('node', [join(root, 'scripts/install-package.ts'), prefix, join(directory, packed[0].filename)], { stdio: 'pipe',
   env: { ...process.env, HOME: directory, USERPROFILE: directory, APPDATA: directory, XDG_CONFIG_HOME: join(directory, '.config'), npm_config_cache: process.env.npm_config_cache ?? join(homedir(), '.npm') } });
 const installed = join(prefix, 'node_modules/@knowttl/kubernetes-axi');
 const cli = join(installed, 'bin/kubernetes-axi.js');

@@ -168,7 +168,7 @@ def run(args):
         report["packageSha256"] = hashlib.sha256(package.read_bytes()).hexdigest()
         prefix = directory / "installed"
         run_npm(
-            npm, "install", "--prefer-offline", "--prefix", str(prefix), "--json", "--ignore-scripts", "--no-audit", "--no-fund", str(package),
+            "node", str(ROOT / "scripts/install-package.ts"), str(prefix), str(package), "--json", "--ignore-scripts",
         )
         b11.PACKAGE = prefix / "node_modules/@knowttl/kubernetes-axi"
         b11.PACK = pack
