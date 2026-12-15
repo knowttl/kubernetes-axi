@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-const tests = readdirSync(join(root, 'test'), { recursive: true })
+const tests = readdirSync(join(root, 'test'), { recursive: true, encoding: 'utf8' })
   .filter(file => /\.(ts|py)$/.test(file)).map(file => `test/${file.replaceAll('\\', '/')}`);
 const reached = new Set(['test/suite-complete.ts', ...process.argv.slice(2)]);
 for (const path of reached) {
