@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
+import ts from 'typescript';
 
 const root = resolve(import.meta.dirname, '..');
 const tests = readdirSync(join(root, 'test'), { recursive: true, encoding: 'utf8' })
@@ -26,8 +27,23 @@ for (const path of reached) {
 const orphans = tests.filter(path => path !== 'test/b12.ts' && !reached.has(path)); // B1.2 requires an opt-in hosted checkout.
 assert.deepEqual(orphans, [], `test files no job runs: ${orphans.join(', ')}`);
 
-const nodeModifier = /\b(?:test|it|describe|suite|t)\s*\.\s*(?:skip|only|todo)\s*\(|[{,]\s*['"]?(?:skip|only|todo)['"]?\s*:\s*(?!\s*false\b)/;
+const modifiers = new Set(['skip', 'only', 'todo']);
+const isModifier = (name: ts.Node): boolean => {
+  if (ts.isComputedPropertyName(name)) name = name.expression;
+  return (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) && modifiers.has(name.text);
+};
+const hasNodeModifier = (node: ts.Node): boolean => {
+  if (ts.isPropertyAccessExpression(node) && isModifier(node.name)) return true;
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && isModifier(node.argumentExpression)) return true;
+  if (ts.isBindingElement(node) && isModifier(node.propertyName ?? node.name)) return true;
+  if (ts.isShorthandPropertyAssignment(node) && isModifier(node.name)) return true;
+  if (ts.isPropertyAssignment(node) && isModifier(node.name) && node.initializer.kind !== ts.SyntaxKind.FalseKeyword) return true;
+  return ts.forEachChild(node, hasNodeModifier) ?? false;
+};
 const pythonModifier = /@(?:unittest\.)?(?:skip(?:If|Unless)?|expectedFailure)\b|\b(?:skipTest|SkipTest)\s*\(/;
-const modified = tests.filter(path => (path.endsWith('.py') ? pythonModifier : nodeModifier).test(readFileSync(join(root, path), 'utf8')));
+const modified = tests.filter(path => {
+  const source = readFileSync(join(root, path), 'utf8');
+  return path.endsWith('.py') ? pythonModifier.test(source) : hasNodeModifier(ts.createSourceFile(path, source, ts.ScriptTarget.Latest));
+});
 assert.deepEqual(modified, [], `skipped or focused tests in: ${modified.join(', ')}`);
 console.log('suite-complete: ok');
