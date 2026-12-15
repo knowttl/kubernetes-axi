@@ -41,6 +41,7 @@ const jobs: Job[] = [
   { name: 'private-files', command: 'node', args: ['test/private-files.ts'] },
   { name: 'verification-report', command: 'node', args: ['test/verification-report.ts'] },
   { name: 'retired-gate', command: 'node', args: ['test/retired-gate.ts'] },
+  { name: 'suite-complete regression', command: 'node', args: ['test/suite-complete.test.ts'] },
 ];
 
 const run = (job: Job): Promise<Outcome> => new Promise(done => {
