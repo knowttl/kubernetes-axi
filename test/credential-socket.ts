@@ -44,12 +44,14 @@ try {
   const long = join(scratch, `kubernetes-axi-${randomUUID()}`);
   assert(Buffer.byteLength(join(long, 'exec.sock')) > sunPathLimit, 'Fixture must exceed the AF_UNIX path limit');
   const relocated = await acquire(long);
+  const neighbour = await acquire(join(scratch, `kubernetes-axi-${randomUUID()}`)); // a concurrent helper must not read as a leak
   assert(Buffer.byteLength(relocated.socketPath) < sunPathLimit - 7, `Socket path stays well under the AF_UNIX limit: ${relocated.socketPath}`);
   assert.equal(statSync(dirname(relocated.socketPath)).mode & 0o777, 0o700);
   assert.equal(statSync(relocated.socketPath).mode & 0o777, 0o600);
   await roundTrip(relocated.socketPath);
   await relocated.close();
   assert.deepEqual(shortDirectories(), before, 'Relocated socket directory must not leak');
+  await neighbour.close();
 
   const compact = join(mkdtempSync('/tmp/kt-'), 'call');
   const kept = await acquire(compact);
