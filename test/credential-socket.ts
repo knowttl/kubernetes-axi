@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,28 +39,29 @@ const roundTrip = async (socketPath: string): Promise<void> => {
   assert.equal(JSON.parse(stdout).status.token, 'synthetic-helper-first&+/=');
 };
 
-try {
-  const long = join(scratch, `kubernetes-axi-${randomUUID()}`);
-  assert(Buffer.byteLength(join(long, 'exec.sock')) > sunPathLimit, 'Fixture must exceed the AF_UNIX path limit');
-  const relocated = await acquire(long);
-  const neighbour = await acquire(join(scratch, `kubernetes-axi-${randomUUID()}`)); // a concurrent helper must not read as a leak
-  assert(Buffer.byteLength(relocated.socketPath) < sunPathLimit - 7, `Socket path stays well under the AF_UNIX limit: ${relocated.socketPath}`);
-  assert.equal(statSync(dirname(relocated.socketPath)).mode & 0o777, 0o700);
-  assert.equal(statSync(relocated.socketPath).mode & 0o777, 0o600);
-  await roundTrip(relocated.socketPath);
-  const relocatedDirectory = dirname(relocated.socketPath);
-  await relocated.close();
-  assert(!existsSync(relocatedDirectory), 'Relocated socket directory must not leak');
-  assert(existsSync(neighbour.socketPath), 'Closing one helper must leave a concurrent helper untouched');
-  const neighbourDirectory = dirname(neighbour.socketPath);
-  await neighbour.close();
-  assert(!existsSync(neighbourDirectory));
+test('credential-socket stays under the AF_UNIX limit with a long TMPDIR', async () => {
+  try {
+    const long = join(scratch, `kubernetes-axi-${randomUUID()}`);
+    assert(Buffer.byteLength(join(long, 'exec.sock')) > sunPathLimit, 'Fixture must exceed the AF_UNIX path limit');
+    const relocated = await acquire(long);
+    const neighbour = await acquire(join(scratch, `kubernetes-axi-${randomUUID()}`)); // a concurrent helper must not read as a leak
+    assert(Buffer.byteLength(relocated.socketPath) < sunPathLimit - 7, `Socket path stays well under the AF_UNIX limit: ${relocated.socketPath}`);
+    assert.equal(statSync(dirname(relocated.socketPath)).mode & 0o777, 0o700);
+    assert.equal(statSync(relocated.socketPath).mode & 0o777, 0o600);
+    await roundTrip(relocated.socketPath);
+    const relocatedDirectory = dirname(relocated.socketPath);
+    await relocated.close();
+    assert(!existsSync(relocatedDirectory), 'Relocated socket directory must not leak');
+    assert(existsSync(neighbour.socketPath), 'Closing one helper must leave a concurrent helper untouched');
+    const neighbourDirectory = dirname(neighbour.socketPath);
+    await neighbour.close();
+    assert(!existsSync(neighbourDirectory));
 
-  const compact = join(mkdtempSync('/tmp/kt-'), 'call');
-  const kept = await acquire(compact);
-  assert.equal(kept.socketPath, join(compact, 'exec.sock'), 'Short paths stay beside the call scratch directory');
-  await roundTrip(kept.socketPath);
-  await kept.close();
-  rmSync(dirname(compact), { recursive: true, force: true });
-  console.log('Credential-helper socket stays under the AF_UNIX path limit with a long TMPDIR, isolated and cleaned up');
-} finally { rmSync(scratch, { recursive: true, force: true }); }
+    const compact = join(mkdtempSync('/tmp/kt-'), 'call');
+    const kept = await acquire(compact);
+    assert.equal(kept.socketPath, join(compact, 'exec.sock'), 'Short paths stay beside the call scratch directory');
+    await roundTrip(kept.socketPath);
+    await kept.close();
+    rmSync(dirname(compact), { recursive: true, force: true });
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
