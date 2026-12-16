@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:net';
-import { chmod, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -9,6 +9,8 @@ import { readPrivate, writePrivate } from './private-files.js';
 import type { Redactor } from './redaction.js';
 
 const execute = promisify(execFile);
+// Linux sun_path holds 107 bytes plus NUL. Stay well below it so macOS (103) also fits.
+const socketPathLimit = 100;
 interface Entry { name: string; cluster?: Record<string, unknown>; user?: Record<string, unknown>; context?: { cluster: string; user: string; namespace?: string } }
 interface Config { clusters: Entry[]; users: Entry[]; contexts: Entry[]; 'current-context'?: string }
 interface Exec { apiVersion: string; command: string; args?: string[]; env?: { name: string; value: string }[]; interactiveMode?: string; provideClusterInfo?: boolean }
@@ -80,7 +82,11 @@ export async function nativeConfig(binary: string, selection: string, context: s
     const helper = user.exec as Exec;
     if (!['client.authentication.k8s.io/v1', 'client.authentication.k8s.io/v1beta1'].includes(helper.apiVersion) || typeof helper.command !== 'string' || (helper.args && (!Array.isArray(helper.args) || helper.args.some(arg => typeof arg !== 'string'))) || !['Never', 'IfAvailable', undefined].includes(helper.interactiveMode)) throw new Failure('AUTH_HELPER_UNAVAILABLE', 'Select a supported non-interactive ExecCredential helper.');
     const command = helper.command.includes('/') ? resolve(dirname(origins.get(userEntry)!), helper.command) : helper.command;
-    const socketPath = join(directory, 'exec.sock');
+    const beside = join(directory, 'exec.sock');
+    // A long TMPDIR can push the socket past the AF_UNIX limit, so relocate it into a short private directory.
+    const relocated = Buffer.byteLength(beside) > socketPathLimit ? await mkdtemp('/tmp/kx-') : undefined;
+    const socketPath = relocated ? join(relocated, 'exec.sock') : beside;
+    const release = async (): Promise<void> => { if (relocated) await rm(relocated, { recursive: true, force: true }); };
     let acquisitions = 0;
     const server = createServer({ allowHalfOpen: true }, socket => {
       let request = '';
@@ -104,9 +110,11 @@ export async function nativeConfig(binary: string, selection: string, context: s
         })();
       });
     });
-    await new Promise<void>((done, reject) => { server.once('error', reject); server.listen(socketPath, done); });
-    await chmod(socketPath, 0o600);
-    close = async () => { await new Promise<void>(done => server.close(() => done())); };
+    try {
+      await new Promise<void>((done, reject) => { server.once('error', reject); server.listen(socketPath, done); });
+      await chmod(socketPath, 0o600);
+    } catch (error) { await release(); throw error; }
+    close = async () => { await new Promise<void>(done => server.close(() => done())); await release(); };
     user.exec = { apiVersion: helper.apiVersion, command: process.execPath, args: [fileURLToPath(new URL('./exec-shim.js', import.meta.url)), socketPath], interactiveMode: helper.interactiveMode ?? 'Never', provideClusterInfo: helper.provideClusterInfo ?? false };
   }
   return {
