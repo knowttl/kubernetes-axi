@@ -430,7 +430,11 @@ Container acceptance requires separate owner evidence and remains pending in the
   If the image is absent and cannot be built because the host has no working network or DNS, the helper prints the exact `docker build` command to run once with network access.
   Populate the host npm cache reported by `npm config get cache` before running offline checks.
   The container mounts that cache and the Go directories reported by `go env` when those paths exist on the host.
-  The Go checks need cached modules and a self-contained `GOROOT`, such as the official go.dev tarball, because some distribution packages link sources and headers outside that directory.
+  Before isolation starts, the `pretest` script downloads any Go modules missing from the module cache, so the first `npm test` needs Go and a reachable `GOPROXY`.
+  It uses the version pinned in [scripts/generate-metadata.ts](scripts/generate-metadata.ts), verifies modules against [upstream-modules.sum](upstream-modules.sum) and needs no network when they are cached.
+  A failed preparation stops the check before any test runs.
+  The tests themselves stay offline with `GOPROXY=off`.
+  The Go checks need a self-contained `GOROOT`, such as the official go.dev tarball, because some distribution packages link sources and headers outside that directory.
   If the host Go build cache directory does not exist, Go uses its container-local default.
   When the helper reports isolation unavailable, `npm test` prints `netns: skipped` with the reason and exits 0.
   Set `KUBERNETES_AXI_TEST_REQUIRE_NETNS=1` for exit 2 with `netns: unavailable`, as the maintainer merge gate does when it runs `npm run check` alongside an independent review before merge.
