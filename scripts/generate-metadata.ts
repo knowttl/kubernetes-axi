@@ -47,6 +47,22 @@ const directory = mkdtempSync(join(tmpdir(), 'kubernetes-axi-metadata-'));
 writeFileSync(join(directory, 'go.mod'), 'module kubernetes-axi-metadata\n\ngo 1.23.0\n\nrequire k8s.io/kubectl v0.32.2\n');
 writeFileSync(join(directory, 'main.go'), adapter);
 if (existsSync(join(root, 'upstream-modules.sum'))) writeFileSync(join(directory, 'go.sum'), readFileSync(join(root, 'upstream-modules.sum')));
+if (process.argv.includes('--prepare')) {
+  // Listing dependencies loads the same packages as the offline build and downloads only what the module cache lacks.
+  try {
+    execFileSync('go', ['list', '-mod=mod', '-deps', '.'], {
+      cwd: directory, stdio: ['ignore', 'ignore', 'inherit'], timeout: 600_000,
+      env: { ...process.env, GOFLAGS: '-p=2' },
+    });
+    if (readFileSync(join(directory, 'go.sum'), 'utf8') !== readFileSync(join(root, 'upstream-modules.sum'), 'utf8')) throw new Error('upstream-modules.sum lacks a checksum for a required module');
+  } catch (error) {
+    console.error(`Go module preparation failed: ${(error as Error).message}\nThe offline tests need the pinned Kubernetes modules in the Go module cache. See the Go output above, check that Go is installed and GOPROXY is reachable, then rerun the check.`);
+    process.exitCode = 1;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  process.exit();
+}
 const commands = JSON.parse(execFileSync('go', ['run', '-mod=mod', '.'], {
   cwd: directory, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
   env: { ...process.env, GOFLAGS: '-p=2' },
