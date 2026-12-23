@@ -138,6 +138,8 @@ def run(args):
         "networkIsolation": "Linux network namespace, loopback only" if args.network_isolated else "native platform",
         "artium": {"outcome": "skipped", "reason": "Real Artium journeys are opt-in; supply --artium <frozen-checkout>."},
     }
+    if args.artium is not None and shutil.which("git") is None:
+        raise PendingPrerequisite("git is required to record the Artium checkout. Run hosted journeys with host tools in an existing loopback-only namespace or one created by unshare.")
     if args.artium is not None:
         report["artiumRevision"] = subprocess.run(
             ["git", "-C", str(args.artium.resolve()), "rev-parse", "HEAD"],

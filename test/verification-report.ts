@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -21,4 +23,13 @@ for (const [scenario, optIn, status, outcome, hostedOutcome, names] of [
   assert.equal(report.artium.outcome, hostedOutcome);
   assert.deepEqual(report.artium.cases?.map(item => item.case) ?? [], names);
 }
+// The Docker isolation tier has no git, so hosted verification there must report pending, not failure.
+const tools = mkdtempSync(join(tmpdir(), 'kubernetes-axi-no-git-'));
+symlinkSync(execFileSync('sh', ['-c', 'command -v ip'], { encoding: 'utf8' }).trim(), join(tools, 'ip'));
+const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
+const hosted = spawnSync(python, [join(root, 'scripts/verify.py'), 'task', 'B1.2', '--mode', 'offline', '--pack', join(root, 'evidence'),
+  '--artium', root, '--network-isolated'], { cwd: root, encoding: 'utf8', timeout: 10000, env: { ...process.env, PATH: tools } });
+rmSync(tools, { recursive: true });
+assert.equal(hosted.status, 2, hosted.stdout + hosted.stderr);
+assert.match((JSON.parse(hosted.stdout) as { prerequisite: string }).prerequisite, /^git is required/);
 console.log('Optional B5 verifier reports completed, omitted, failed and absent hosted execution accurately.');

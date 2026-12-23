@@ -444,6 +444,19 @@ export async function checkMutations({ run, check, environment, directory, reque
     assert.equal(requests.length, 0);
     assert.equal(effects.length, 0);
   });
+  // Guarded writes stay behind prepare, preview and confirm even with KUBERNETES_AXI_READ_ONLY=false.
+  for (const [name, args] of [
+    ['native-exec', ['native', '--', 'exec', 'selected', '-n', ns, '--', 'true']],
+    ['native-attach', ['native', '--', 'attach', 'selected', '-n', ns]],
+    ['native-create-token', ['native', '--', 'create', 'token', 'selected', '-n', ns]],
+    ['compact-patch', ['patch', 'configmap', 'selected', '-n', ns, '--type=merge', '-p', '{}']],
+  ] as const) await test(`guarded-write-requires-preparation:${name}`, async () => {
+    const result = await run([...args]);
+    assert.notEqual(result.code, 0);
+    assert.equal((decode(result.stdout) as { error: { code: string } }).error.code, 'PREVIEW_REQUIRED');
+    assert.equal(requests.length, 0);
+    assert.equal(effects.length, 0);
+  });
   for (const [name, ...args] of [
     ['selector', '-l', 'app=selected'],
     ['field-selector', '--field-selector=metadata.name=selected'],
