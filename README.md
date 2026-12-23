@@ -451,6 +451,11 @@ Container acceptance requires separate owner evidence and remains pending in the
 - B3.4 also needs a verified `strace` in `KUBERNETES_AXI_TEST_WRITE_OBSERVER` with its digest in `KUBERNETES_AXI_TEST_WRITE_OBSERVER_SHA256`; without it the task reports pending and exits 2.
 - Retained fixture provenance is in [evidence/README.md](evidence/README.md).
 - Release Please opens release PRs on `main`; merging one publishes to npm with provenance through the `release-please.yml` workflow.
+  The workflow publishes a release only after its `verify` job runs `npm run test:selective` on the exact release commit and passes.
+  That job sets up the pinned Node, Python and Go toolchains, allows unprivileged user namespaces so network isolation is required rather than skipped, and has read-only repository access and no publishing identity.
+  If `verify` fails, nothing is published, although the GitHub release and tag already exist.
+  Re-run the failed jobs when the failure came from the runner rather than the code.
+  Otherwise fix the cause on `main` and merge the next release PR, because re-running verifies the same release commit again.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for test-quality rules.
 
