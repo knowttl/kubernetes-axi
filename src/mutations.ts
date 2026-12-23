@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { ClusterTransport } from './transport.js';
+import { ClusterTransport, forwardedHeaders } from './transport.js';
 import { readFile, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -344,7 +344,7 @@ export async function mutationSession(configFile: string, invocation: Invocation
         const input = Buffer.concat(chunks);
         const protobuf = String(incoming.headers['content-type']).includes('application/vnd.kubernetes.protobuf');
         const body: unknown = !input.length ? undefined : protobuf ? (await import('./protobuf.js')).decodeKubernetes(input) : JSON.parse(input.toString());
-        const impersonation = Object.fromEntries(Object.entries(incoming.headersDistinct).filter((entry): entry is [string, string[]] => entry[0].startsWith('impersonate-') && entry[1] !== undefined));
+        const impersonation = Object.fromEntries(Object.entries(forwardedHeaders(incoming)).filter(([name]) => name.startsWith('impersonate-')));
         // Frozen workflows bind the caller identity, so an impersonated request there must fail rather than run as the caller.
         if (Object.keys(impersonation).length && invocation.command.effect !== 'authorization') throw new Failure('USAGE', 'Impersonation is available only for direct reads and authorization reviews.', 2);
         let reply: Reply;

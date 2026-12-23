@@ -23,12 +23,13 @@ const nativeConfig = { apiVersion: 'v1', kind: 'Config', clusters: [{ name: 'sel
 writeFileSync(native, JSON.stringify(nativeConfig), { mode: 0o600 });
 const environment: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('KUBERNETES_AXI_'))),
   KUBERNETES_AXI_CONFIG: config, SYNTHETIC_TOKEN: 'synthetic-token', SAME_TOKEN: 'synthetic-token', OTHER_TOKEN: 'different-token', KUBERNETES_AXI_READ_ONLY: 'false', TMPDIR: directory, XDG_CONFIG_HOME: directory };
-const calls: { method: string; path: string; host: string; authorization: string; proxyAuthorization: string | undefined; connection: string | undefined }[] = [];
+const calls: { method: string; path: string; host: string; authorization: string; proxyAuthorization: string | undefined; connection: string | undefined; impersonation: string[] }[] = [];
 let refusal = false;
 let redirect = false;
 let holding = false;
 const relay = createServer((incoming, response) => {
-  calls.push({ method: incoming.method!, path: incoming.url!, host: incoming.headers.host!, authorization: incoming.headers.authorization!, proxyAuthorization: incoming.headers['proxy-authorization'], connection: incoming.headers.connection });
+  calls.push({ method: incoming.method!, path: incoming.url!, host: incoming.headers.host!, authorization: incoming.headers.authorization!, proxyAuthorization: incoming.headers['proxy-authorization'], connection: incoming.headers.connection,
+    impersonation: Object.entries(incoming.headersDistinct).filter(([name]) => name.startsWith('impersonate-')).flatMap(([name, values]) => values!.map(value => `${name}=${value}`)) });
   if (holding) return;
   if (refusal) { response.writeHead(502).end(); return; }
   if (redirect) { response.writeHead(302, { location: origin + '/bypass' }).end(); return; }
@@ -37,6 +38,7 @@ const relay = createServer((incoming, response) => {
   if (path === '/version') { response.end(JSON.stringify({ major: '1', minor: '32', gitVersion: 'v1.32.2' })); return; }
   if (path === '/api') { response.end(JSON.stringify({ kind: 'APIVersions', apiVersion: 'v1', versions: ['v1'] })); return; }
   if (path === '/apis') { response.end(JSON.stringify({ kind: 'APIGroupList', apiVersion: 'v1', groups: [] })); return; }
+  if (path === '/api/v1/namespaces/synthetic-b3/events') { response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ kind: 'EventList', apiVersion: 'v1', metadata: {}, items: [] })); return; }
   if (!mutationFixture(incoming, response)) response.writeHead(404).end(JSON.stringify({ kind: 'Status', apiVersion: 'v1', reason: 'NotFound', code: 404 }));
 });
 await new Promise<void>(resolve => relay.listen(socketPath, resolve));
@@ -126,6 +128,41 @@ try {
   assert.equal(patched.code, 0, patched.stdout + patched.stderr);
   assert(calls.some(call => call.method === 'PATCH' && call.path.split('?')[0] === '/api/v1/namespaces/synthetic-b3/configmaps/absent' && call.authorization === 'Bearer synthetic-token'), JSON.stringify(calls));
   assert(calls.every(call => call.connection === 'keep-alive'), JSON.stringify(calls));
+  const identity = ['--as=synthetic-reader', '--as-group=team-a', '--as-group=team-b', '--as-uid=synthetic-uid'];
+  for (const [args, target] of [
+    [['native', '--', 'get', 'configmap', 'absent', '-n', 'synthetic-b3', '-o', 'name'], '/api/v1/namespaces/synthetic-b3/configmaps/absent'],
+    [['describe', 'configmap', 'absent', '-n', 'synthetic-b3'], '/api/v1/namespaces/synthetic-b3/configmaps/absent'],
+    [relayedWrite, '/api/v1/namespaces/synthetic-b3/configmaps/absent'],
+  ] as const) {
+    calls.length = 0;
+    const impersonated = await run([...args, ...identity], alias);
+    assert.equal(impersonated.code, 0, args.join(' ') + impersonated.stdout + impersonated.stderr + JSON.stringify(calls.map(call => call.path)));
+    const selected = calls.filter(call => call.path.split('?')[0] === target);
+    assert(selected.length > 0, args.join(' ') + JSON.stringify(calls));
+    for (const call of calls) {
+      assert(call.host === 'cluster.invalid:6443' && call.connection === 'keep-alive' && call.authorization === 'Bearer synthetic-token' && call.proxyAuthorization === undefined, JSON.stringify(call));
+      if (call.path.split('?')[0] === '/version') continue;
+      assert.deepEqual(call.impersonation.sort(), ['impersonate-group=team-a', 'impersonate-group=team-b', 'impersonate-uid=synthetic-uid', 'impersonate-user=synthetic-reader'], args.join(' ') + JSON.stringify(call));
+    }
+  }
+  const { forwardedHeaders } = await import('../dist/transport.js');
+  const headerProbe = createServer((incoming, response) => response.end(JSON.stringify(forwardedHeaders(incoming))));
+  await new Promise<void>(resolve => headerProbe.listen(0, '127.0.0.1', resolve));
+  const probePort = (headerProbe.address() as { port: number }).port;
+  const forwarded = await new Promise<Record<string, string[]>>((resolve, reject) => {
+    const probe = request({ port: probePort, host: '127.0.0.1', path: '/', headers: [
+      'Host', `127.0.0.1:${probePort}`, 'Impersonate-User', 'synthetic-reader', 'Impersonate-Extra-Scopes', 'view', 'Impersonate-Extra-Scopes', 'edit',
+      'Impersonate-Group', 'team-a', 'Impersonate-Group', 'team-b', 'Authorization', 'Bearer kubectl-supplied', 'Proxy-Authorization', 'Basic capability'] }, reply => {
+      const chunks: Buffer[] = []; reply.on('data', (chunk: Buffer) => chunks.push(chunk)); reply.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString())));
+    });
+    probe.on('error', reject); probe.end();
+  });
+  await new Promise<void>(resolve => headerProbe.close(() => resolve()));
+  assert.deepEqual(forwarded['impersonate-extra-scopes'], ['view', 'edit']);
+  assert.deepEqual(forwarded['impersonate-group'], ['team-a', 'team-b']);
+  assert.equal(forwarded.authorization, undefined);
+  assert.equal(forwarded['proxy-authorization'], undefined);
+  assert.deepEqual(forwarded.host, [`127.0.0.1:${probePort}`]);
   const relayedRead = await run(['native', '--', 'get', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/absent'], alias);
   assert.equal(JSON.parse(relayedRead.stdout).data.value, 'patched');
   const second = await output(['prepare', '--', 'delete', 'configmap', 'absent', '-n', 'synthetic-b3', '--wait=false'], alias);

@@ -16,6 +16,11 @@ export interface TransportConfig {
   users: { user: { token?: string; exec?: object; 'client-certificate-data'?: string; 'client-key-data'?: string } }[];
 }
 
+// Repeated headers keep every value, because a joined Impersonate-Group names one different group.
+export function forwardedHeaders(incoming: IncomingMessage): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(incoming.headersDistinct).filter((entry): entry is [string, string[]] => entry[1] !== undefined && !['authorization', 'proxy-authorization'].includes(entry[0])));
+}
+
 export class ClusterTransport {
   constructor(private readonly host?: HostTransport, private readonly managedCertificate = false) {
     if (host && (typeof host.socketPath !== 'string' || !isAbsolute(host.socketPath) || host.socketPath.includes('\0'))) throw new Failure('CONFIG_INVALID', 'Host transport requires an absolute Unix socket path.');
@@ -70,9 +75,7 @@ export class ClusterTransport {
       const target = new URL(cluster.server);
       target.pathname = path.split('?')[0]!;
       target.search = path.includes('?') ? path.slice(path.indexOf('?')) : '';
-      const headers = { ...incoming.headers };
-      delete headers['proxy-authorization'];
-      delete headers.authorization;
+      const headers: Record<string, string | string[]> = forwardedHeaders(incoming);
       if (config.users[0]!.user.token) headers.authorization = `Bearer ${config.users[0]!.user.token}`;
       const call = this.request(target, { method: incoming.method, signal, headers }, reply => {
         if (reply.statusCode && reply.statusCode >= 300 && reply.statusCode < 400) { reply.resume(); response.writeHead(502).end(); return; }

@@ -3,11 +3,13 @@ import { Failure } from './errors.js';
 const nonResourceRead = /^\/(?:api|apis|version|openapi\/v2|openapi\/v3(?:\/[a-z0-9.-]+)*|(?:healthz|livez|readyz)(?:\/[a-z0-9.-]+)*|metrics(?:\/slis)?)$/;
 const groupVersion = /^\/(?:api\/(v[0-9]+)|apis\/([a-z0-9](?:[-a-z0-9.]*[a-z0-9])?)(?:\/([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?))?)(?:\/(.*))?$/;
 const resourceName = /^[a-z][a-z0-9-]*$/;
-// Object names never decide the effect, and RBAC names may use any path segment characters.
-const objectName = /^[-A-Za-z0-9._:@+=~]+$/;
+// Object names never decide the effect, and RBAC names may use any unescaped path segment character except ';'.
+const objectName = /^[-A-Za-z0-9._~!$&'()*+,=:@]+$/;
 const restricted = new Map<string, 'connection' | 'execution' | 'credentials'>([['proxy', 'connection'], ['portforward', 'connection'], ['exec', 'execution'], ['attach', 'execution'], ['token', 'credentials']]);
 
 export function classifyRoute(method: string, path: string): { effect: 'read' | 'clusterWrite' | 'execution' | 'connection' | 'credentials'; resource: string | undefined } {
+  // URL parsing strips control characters and trailing spaces, so they are refused before any shape check.
+  if (/[\s\x00-\x1f\x7f]/.test(path)) throw new Failure('EFFECT_UNCLASSIFIED', 'Remove white space and control characters from the raw route.');
   const queryStart = path.indexOf('?');
   const pathname = queryStart < 0 ? path : path.slice(0, queryStart);
   if (!pathname.startsWith('/') || path.includes('#') || /\.\.|(?:^|\/)\.(?:\/|$)|\/\/|[%\\;]/.test(pathname)) throw new Failure('EFFECT_UNCLASSIFIED', 'Use an unambiguous absolute Kubernetes API route.');
@@ -22,7 +24,7 @@ export function classifyRoute(method: string, path: string): { effect: 'read' | 
   }
   const api = groupVersion.exec(url.pathname);
   if (!api || api[2] && !api[3]) {
-    if (api && !api[4] && readMethod) return { effect: streaming ? 'connection' : 'read', resource: undefined };
+    if (api && api[4] === undefined && readMethod) return { effect: streaming ? 'connection' : 'read', resource: undefined };
     throw new Failure('EFFECT_UNCLASSIFIED', 'Use a canonical /api/v1 or /apis/<group>/<version> route or a known API server path.');
   }
   if (!readMethod && !api[4]) throw new Failure('EFFECT_UNCLASSIFIED', 'Raw writes require a versioned Kubernetes resource API route.');

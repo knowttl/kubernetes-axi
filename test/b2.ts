@@ -606,6 +606,20 @@ try {
     const denied = await run(['native', '--', 'get', 'pods', '--as=denied-user']);
     assert.equal(denied.code, 1, denied.stdout + denied.stderr);
     assert.match(denied.stdout + denied.stderr, /cannot impersonate resource "users"/);
+    for (const [args, message] of [
+      [['native', '--', 'get', 'pods', '--as='], /^Supply nonempty values for --as, --as-group and --as-uid\.$/],
+      [['auth', 'can-i', 'get', 'pods', '--as=synthetic-reader', '--as-group='], /^Supply nonempty values/],
+      [['auth', 'whoami', '--as-uid='], /^Supply nonempty values/],
+      [['auth', 'can-i', 'get', 'pods', '--as-group=synthetic-team'], /^--as-group and --as-uid require --as\.$/],
+      [['native', '--', 'auth', 'whoami', '--as-uid=synthetic-uid'], /^--as-group and --as-uid require --as\.$/],
+      [['describe', 'pod', 'resource-008', '--as-group=synthetic-team'], /^--as-group and --as-uid require --as\.$/],
+    ] as const) {
+      const before = requests.length;
+      const refused = await run([...args]);
+      assert.equal(refused.code, 2, `${args.join(' ')}: ${refused.stdout}`);
+      assert.match((decode(refused.stdout) as any).error.message, message, args.join(' '));
+      assert.equal(requests.length, before, args.join(' '));
+    }
     const compactGet = await run(['get', 'pods', '--as=synthetic-reader']);
     assert.equal(compactGet.code, 2, compactGet.stdout);
     assert.match((decode(compactGet.stdout) as any).error.message, /--as requires native -- get/);
@@ -615,8 +629,9 @@ try {
       for (const [args, message] of [
         [['prepare', '--', 'delete', 'pod', 'resource-008', '--as=synthetic-reader'], policy('as')],
         [['server-dry-run', '--', 'delete', 'pod', 'resource-008', '--as=synthetic-reader'], policy('as')],
-        [['server-dry-run', '--', 'delete', 'pod', 'resource-008', '--as-group=synthetic-team'], policy('as-group')],
-        [['server-dry-run', '--', 'delete', 'pod', 'resource-008', '--as-uid=synthetic-uid'], policy('as-uid')],
+        [['server-dry-run', '--', 'delete', 'pod', 'resource-008', '--as=synthetic-reader', '--as-group=synthetic-team'], policy('as')],
+        [['server-dry-run', '--', 'delete', 'pod', 'resource-008', '--as-group=synthetic-team'], /^--as-group and --as-uid require --as\.$/],
+        [['server-dry-run', '--', 'delete', 'pod', 'resource-008', '--as-uid=synthetic-uid'], /^--as-group and --as-uid require --as\.$/],
         [['confirm', '00000000-0000-0000-0000-000000000000', '--digest', '0'.repeat(64), '--as=synthetic-reader'], /^Use confirm <request-key> --digest <preview-digest>/],
       ] as const) {
         const before = requests.length;
@@ -679,6 +694,8 @@ try {
       ['/api/v1/namespaces/kube-system/pods;watch=1', unclassified], ['/api/v1/namespaces/kube-system/pods/resource-008;/exec', unclassified],
       ['/logs', unclassified], ['/logs/', unclassified], ['/debug/pprof', unclassified], ['/debug/pprof/profile', unclassified], ['/openapi', unclassified],
       ['/api/v1/pods/', unclassified], ['/apis/apps/v1/namespaces/kube-system/deployments/selected/Scale', unclassified],
+      ['/apis/apps/', unclassified], ['/api/v1/namespaces/kube-system/pods ', unclassified], ['/api/v1/namespaces/kube-system/pods\t', unclassified],
+      ['/api/v1/namespaces/kube-system/pods\n', unclassified], ['/api/v1/namespaces/kube-system/se\x01crets', unclassified], ['/api/v1/namespaces/kube-system/pods?watch=1 ', unclassified],
     ] as const) {
       const before = requests.length;
       const refused = await run(['native', '--', 'get', `--raw=${route}`]);

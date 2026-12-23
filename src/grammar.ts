@@ -183,6 +183,8 @@ export function parse(args: string[], session = false): Invocation {
   if (!command.effect) throw new Failure('EFFECT_UNCLASSIFIED', 'The command has no reviewed effect classification.');
   const directWrite = passthroughWrite({ native, session, ...(workflow ? { workflow } : {}), command });
   if (!help) {
+    if ([impersonated.user, ...impersonated.groups, impersonated.uid].includes('')) throw new Failure('USAGE', 'Supply nonempty values for --as, --as-group and --as-uid.', 2);
+    if (impersonated.user === undefined && (impersonated.groups.length || impersonated.uid !== undefined)) throw new Failure('USAGE', '--as-group and --as-uid require --as.', 2);
     if (['exec', 'attach', 'debug'].includes(command.path) && (flags.get('tty') === 'true' || !session && flags.get('stdin') === 'true') || command.path === 'debug' && flags.get('attach') !== 'false' || !session && command.path === 'port-forward') throw new Failure('LOCAL_TERMINAL_REQUIRED', executionLimit);
     const requestTimeout = session ? '0' : boundedRequestTimeout;
     if (['exec', 'attach'].includes(command.path) && flags.has('request-timeout') && flags.get('request-timeout') !== requestTimeout) throw new Failure('USAGE', `--request-timeout must be ${requestTimeout} for ${session ? 'hosted' : 'standalone'} exec/attach; omit it to use the supported execution bound.`, 2);

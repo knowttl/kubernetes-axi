@@ -164,13 +164,15 @@ Generated grammar:
 - Exec/attach request timeouts are fixed: omit `--request-timeout` or use exactly `5s` for standalone execution and `0` for hosted sessions, whose separate session deadline remains enforced.
   Conflicting overrides fail before preparation makes API requests.
 - Credential overrides, server overrides, TLS bypass and generic proxy listeners are refused.
+  Unknown flags are rejected before any effect.
 - `--as`, `--as-group` and `--as-uid` are sent to the API server, whose `impersonate` RBAC decides.
-  This covers native reads, compact `logs`, `describe`, `explain` and `rollout` reads, and `auth can-i` and `auth whoami` in both modes.
+  This covers native reads, native passthrough writes, compact `logs`, `describe`, `explain` and `rollout` reads, and `auth can-i` and `auth whoami` in both modes.
+  Repeated `--as-group` values reach the API server as separate groups.
   Compact output names the impersonated identity as `impersonated`.
+  Empty values, and `--as-group` or `--as-uid` without `--as`, are refused before any request.
   Compact `get` and `top` refuse them, and preparation, server dry run and confirmation refuse them because a frozen request does not yet bind an impersonated identity.
 - `--subresource` on read commands such as `get` accepts only `status`, `scale` and `resize`, in exact lower case.
   Every other value is refused.
-  Unknown flags are rejected before any effect.
 - In 0.1.x, execution of editors, plugins and external render/diff helpers is refused before effects, including when writes are enabled.
   Run those tools outside the CLI, then submit their manifest or patch through preparation, preview and confirmation.
   An opt-in two-stage local execution design is tracked in [issue 30](https://github.com/knowttl/kubernetes-axi/issues/30).
@@ -178,10 +180,13 @@ Generated grammar:
   Namespace and object names such as `token`, `proxy`, `portforward`, `exec`, `attach` and `watch` do not by themselves require special capabilities; ordinary reads and mutations keep their usual policy.
   Raw execution, token issuance and proxy connections cannot bypass their explicit capability boundaries.
 - A raw GET is a read only in a canonical shape, and then the API server's RBAC decides.
-  Canonical shapes are `/api/v1/...` and `/apis/<group>/<version>/...`, including custom resources of any group, with lower-case resource and subresource segments.
+  Canonical shapes are `/api/v<n>/...` and `/apis/<group>/<version>/...`, including custom resources of any group, with lower-case resource and subresource segments.
+  Object names may use upper case and the unescaped path characters `-._~!$&'()*+,=:@`, because a name never decides the effect.
+  API group discovery `/apis/<group>` is a read.
   The known non-resource reads are `/api`, `/apis`, `/version`, `/openapi/v2`, `/openapi/v3/...`, `/healthz/...`, `/livez/...`, `/readyz/...`, `/metrics` and `/metrics/slis`.
   Every segment after the object name is checked for `proxy`, `portforward`, `exec`, `attach` and `token`, and every value of every `watch` or `follow` query parameter counts, in any letter case.
-  Other routes, such as `/logs` and `/debug/pprof`, a prefix before `/api`, upper-case segments and `;` in the path, are refused.
+  Other routes are refused, such as `/logs`, `/debug/pprof`, a prefix before `/api`, upper-case resource or subresource segments, a trailing slash, white space or control characters, and `;` in the path.
+  Raw writes use the same resource shapes.
 - Secrets in text output are redacted, including literal, escaped, URI, form and base64 forms.
   Public native Secret reads and explicit raw Secret resource routes are refused; `get secrets` returns metadata only.
 - Runtime digest checks refuse stale generated metadata before credential resolution or API calls.
