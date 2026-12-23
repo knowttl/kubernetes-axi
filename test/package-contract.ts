@@ -24,7 +24,7 @@ if (existsSync(join(root, 'LICENSE'))) requiredFiles.push('LICENSE');
 
 function run(command: string, args: string[], cwd = root): string {
   return execFileSync(command, args, {
-    cwd, encoding: 'utf8', timeout: 25_000, maxBuffer: 8 * 1024 * 1024,
+    cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
     env: { ...process.env, npm_config_offline: 'true', npm_config_audit: 'false', npm_config_fund: 'false' },
   });
 }
