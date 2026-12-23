@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, chmodSync, symlinkSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { decode } from '@toon-format/toon';
 import { mutationFixture, checkMutations, effects as mutationEffects } from './b3.ts';
@@ -904,7 +904,7 @@ try {
   });
   await check('B5.1-native:plugin discovery never executes the discovered program', async () => {
     const saved = { PATH: environment.PATH, SYNTHETIC_PROGRAM_MARKER: environment.SYNTHETIC_PROGRAM_MARKER };
-    environment.PATH = programs + ':' + environment.PATH; environment.SYNTHETIC_PROGRAM_MARKER = programMarker;
+    environment.PATH = programs + ':' + dirname(process.execPath); environment.SYNTHETIC_PROGRAM_MARKER = programMarker;
     try {
       const result = await run(['native', '--', 'plugin', 'list']);
       assert.equal(result.code, 0, result.stdout + result.stderr);
