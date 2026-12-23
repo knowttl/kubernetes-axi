@@ -18,8 +18,9 @@ Guarded bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.
 Use server-dry-run -- <mutation> for explicit API validation without persistence.
 Exec and attach require preparation and confirmation.
 In 0.1.x, interactive exec/attach/debug and standalone watch, follow and port-forward are refused before effects.
+Interactive exec and attach are not planned.
 Supply credentials through config/profiles or secure references.
-Follow support at https://github.com/knowttl/kubernetes-axi/issues/34 and https://github.com/knowttl/kubernetes-axi/issues/35.
+Follow streaming support at https://github.com/knowttl/kubernetes-axi/issues/34.
 Native Windows support remains pending.
 Token issuance additionally requires KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true, a duration of at most one hour, and --credential-fd <inherited-private-pipe> before confirm.
 Issued tokens are delivered once and never retained.

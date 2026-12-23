@@ -42,7 +42,7 @@ const harness = run(process.execPath, [join(root, 'test/b2.ts'), '--pack', pack,
   ...(task === 'B5.1' ? ['--case', '^B5\\.1|^AC-017:TTY|^AC-029|^CC-009' + (artium ? '|^B4\\.[123]-host:' : '')] : []),
   ...(artium ? ['--artium', artium] : [])], artium ?? root);
 
-const pending = ['Managed interactive execution and standalone streams are disabled in 0.1.x; see issues #34 and #35.', 'Native Windows and live commissioning remain pending.'];
+const pending = ['Standalone streams are disabled in 0.1.x; see issue #34.', 'Managed interactive execution is refused and not planned.', 'Native Windows and live commissioning remain pending.'];
 let host: object = { outcome: 'skipped', reason: 'Real Artium journeys are opt-in; supply --artium <frozen-checkout>.' };
 if (artium) {
   const result = harness && typeof harness === 'object' && 'artium' in harness ? harness.artium : undefined;

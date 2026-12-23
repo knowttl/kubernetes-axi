@@ -185,7 +185,8 @@ In 0.1.x, managed interactive `exec`, `attach` and debugging are refused before 
 Standalone watches, followed logs and port forwarding are also refused before effects.
 Credentials come only from existing config/profile and secure credential references.
 Tool-managed sessions never read credential secrets from terminal prompts.
-Canonical streaming redaction is tracked in [issue #34](https://github.com/knowttl/kubernetes-axi/issues/34), and redesigned interactive exec/attach in [issue #35](https://github.com/knowttl/kubernetes-axi/issues/35).
+Interactive `exec` and `attach` are not planned.
+Canonical streaming redaction is tracked in [issue #34](https://github.com/knowttl/kubernetes-axi/issues/34).
 Existing hosted bounded/noninteractive byte sessions, watches, followed logs and forwarding retain their established behavior.
 
 `prepare -- debug --attach=false` still prepares named create or ephemeral-container patches through the mutation policy, while `native -- debug --attach=false` sends them directly.
