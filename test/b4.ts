@@ -11,6 +11,7 @@ import { setImmediate } from 'node:timers/promises';
 import type { Duplex } from 'node:stream';
 import { portForwardBoundary } from './port-forward.ts';
 import { copyFixtureVariant, portForwardFixture } from './remote.ts';
+import { hostedPackage } from './package-files.ts';
 
 function observeSocketStop(socket: Duplex): { shutdown: () => void; wait: () => Promise<void> } {
   let shuttingDown = false;
@@ -39,7 +40,7 @@ export async function checkB4Host(context: {
   check: (name: string, action: () => Promise<void>) => Promise<void>;
   run: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
 }): Promise<void> {
-  const { artium, directory, cli, environment, server, check, run } = context;
+  const { artium, directory, environment, server, check, run } = context;
   const host = (path: string): Promise<any> => import(pathToFileURL(join(artium, path)).href);
   const [{ createApp }, { Runner }, { Audit }, { openStore, createCredentialStore }, { EnvironmentKeyProvider },
     { EmbeddedSecretSource }, { SharedIdentityResolver }, { createKubernetesAdapter }, { seedToolUser }] = await Promise.all([
@@ -53,20 +54,23 @@ export async function checkB4Host(context: {
   process.env.TMPDIR = temporary;
   const provider = new EnvironmentKeyProvider({ ARTIUM_AXI_MASTER_KEY: Buffer.alloc(32, 7).toString('base64') });
   const db = openStore(join(directory, 'host-data', 'artium.db'), provider);
+  // Artium keeps each byte session's private files beneath its data directory, not the process TMPDIR.
+  const sessions = join(directory, 'host-data', 'tool-logs', 'kubernetes-axi', 'byte-sessions');
   await seedToolUser(db);
   const user = 'synthetic-development-user';
-  db.exec(`UPDATE tools SET enabled=1 WHERE name='kubernetes-axi';
-    UPDATE users SET administrator=1 WHERE id='${user}';
-    INSERT INTO users (id, username, display_name, password_hash, must_change)
+  db.exec(`INSERT INTO users (id, username, display_name, password_hash, must_change)
     SELECT 'synthetic-other', 'synthetic-other', 'Other', password_hash, 0 FROM users WHERE id='${user}';
-    INSERT INTO user_roles (user_id, role_id) VALUES ('synthetic-other', 'synthetic-role')`);
+    INSERT INTO user_roles (user_id, role_id) VALUES ('synthetic-other', 'synthetic-role');
+    INSERT INTO users (id, username, display_name, password_hash, administrator, must_change)
+    SELECT 'synthetic-administrator', 'synthetic-administrator', 'Administrator', password_hash, 1, 0 FROM users WHERE id='${user}'`);
   const store = createCredentialStore(db, provider);
   const { profiles } = JSON.parse(await readFile(environment.KUBERNETES_AXI_CONFIG!, 'utf8'));
   store.replaceCredential('kubernetes-axi', { ...profiles.selected, token: environment.SYNTHETIC_TOKEN }, 0, user, Date.now());
-  const adapter = createKubernetesAdapter(new EmbeddedSecretSource(store), join(directory, 'host-writes.log'));
-  adapter.executable = cli;
+  // Artium's production adapter hosts its installed package, which b2 requires to be this exact candidate.
+  const adapter = await createKubernetesAdapter(new EmbeddedSecretSource(store),
+    join(hostedPackage(artium), 'bin/kubernetes-axi.js'), join(directory, 'host-requests'));
   const app = createApp({ db, audit: new Audit(db), runner: await Runner.create(join(directory, 'host-calls')),
-    resolver: new SharedIdentityResolver(store), adapters: [adapter], credentialStore: store, environment: {} });
+    resolver: new SharedIdentityResolver(store, db), adapters: [adapter], credentialStore: store, environment: {} });
   const url = await app.listen({ host: '127.0.0.1', port: 0 });
   const login = async (username: string): Promise<Record<string, string>> => {
     const result = await fetch(url + '/v1/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -77,31 +81,41 @@ export async function checkB4Host(context: {
   };
   const headers = await login('synthetic-user');
   const other = await login('synthetic-other');
+  const administrator = await login('synthetic-administrator');
   const prefix = '/v1/tools/kubernetes-axi/sessions';
   const call = async (path: string, method = 'GET', body?: unknown, selected = headers): Promise<Response> => {
     const { 'content-type': _contentType, ...withoutBody } = selected;
     return fetch(url + path, { method, headers: body === undefined ? withoutBody : selected,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15000) });
   };
-  const grants = (operations: string[]): void => {
-    db.prepare('UPDATE tools SET native_settings=? WHERE name=?').run(JSON.stringify({ sessions: { grants: { [user]: operations, 'synthetic-other': operations } } }), 'kubernetes-axi');
-  };
-  const replaceCredential = (): void => {
-    const { revision } = store.findCredential('kubernetes-axi');
-    store.replaceCredential('kubernetes-axi', { ...profiles.selected, token: environment.SYNTHETIC_TOKEN }, revision, user, Date.now());
-  };
-  const revoke = async (): Promise<void> => {
-    const response = await call('/v1/auth/reauth', 'POST', { password: 'CANARY-local-password' });
+  // Tool settings change only through Artium's public administrator API, inside one recent reauthentication window.
+  const reauth = await call('/v1/auth/reauth', 'POST', { password: 'CANARY-local-password' }, administrator);
+  assert.equal(reauth.status, 200, await reauth.clone().text());
+  const { ticket } = await reauth.json() as { ticket: string };
+  const administer = async (method: string, path: string, body?: unknown): Promise<{ revision: number }> => {
+    const response = await call(path, method, body, { ...administrator, 'x-artium-reauth-ticket': ticket });
     assert.equal(response.status, 200, await response.clone().text());
-    const { ticket } = await response.json() as { ticket: string };
-    const proof = { ...headers, 'x-artium-reauth-ticket': ticket };
-    const selected = await call('/v1/admin/tools/kubernetes-axi', 'GET', undefined, proof);
-    assert.equal(selected.status, 200, await selected.clone().text());
-    const current = await selected.json() as { revision: number };
-    const mutation = await call('/v1/admin/tools/kubernetes-axi', 'PATCH', { expectedRevision: current.revision,
-      nativeSettings: { sessions: { grants: { [user]: [] } } } }, proof);
-    assert.equal(mutation.status, 200, await mutation.clone().text());
+    return await response.json() as { revision: number };
   };
+  const tool = '/v1/admin/tools/kubernetes-axi';
+  const configure = async (path: string, body: object): Promise<void> => {
+    const { revision } = await administer('GET', tool);
+    await administer(path.startsWith('/user-grants') ? 'PUT' : 'PATCH', tool + path, { ...body, expectedRevision: revision });
+  };
+  await configure('', { enabled: true });
+  await configure('/write-access', { enabled: true });
+  const grant = async (person: string, operations: string[]): Promise<void> => {
+    await configure('/user-grants', { policy: 'sessions', userId: person, operations });
+  };
+  const grants = async (operations: string[]): Promise<void> => {
+    for (const person of [user, 'synthetic-other']) await grant(person, operations);
+  };
+  const replaceCredential = async (): Promise<void> => {
+    const [{ revision: expectedToolRevision }, { revision: expectedRevision }] = [await administer('GET', tool), await administer('GET', tool + '/credential')];
+    await administer('PATCH', tool + '/credential', { value: { ...profiles.selected, token: environment.SYNTHETIC_TOKEN }, expectedRevision, expectedToolRevision });
+    assert.notEqual(store.findCredential('kubernetes-axi').revision, expectedRevision);
+  };
+  const revoke = async (): Promise<void> => { await grant(user, []); };
   const start = async (command: string, input = Buffer.alloc(0), limits: { lifetimeSeconds?: number; outputBytes?: number } = {}): Promise<{ id: string; preview: { digest: string } }> => {
     const response = await call(prefix, 'POST', { kind: 'exec', argv: ['prepare', '--', 'exec', 'selected', '-n', 'synthetic-remote', '-i', '--', command], stdinBase64: input.toString('base64'), limits });
     assert.equal(response.status, 200, await response.clone().text());
@@ -109,6 +123,7 @@ export async function checkB4Host(context: {
   };
   const clean = async (): Promise<void> => {
     for (const root of await readdir(temporary)) assert.deepEqual(await readdir(join(temporary, root)), [], root);
+    for (const session of await readdir(sessions)) assert.deepEqual(await readdir(join(sessions, session)), [], session);
   };
   const uploadTree = async (files: { path: string; bytes: Buffer }[]): Promise<string> => {
     const response = await call('/v1/tools/kubernetes-axi/workspaces', 'POST', { files: files.map(file => ({ path: file.path,
@@ -152,7 +167,7 @@ export async function checkB4Host(context: {
     } catch (error) {
       stopped.shutdown();
       try {
-        if (session) assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 200);
+        if (session) assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 204);
       } finally {
         for (const peer of sockets) peer.socket.destroy();
         await stopped.wait();
@@ -164,8 +179,9 @@ export async function checkB4Host(context: {
     await check('B4.2-host:ungranted exec is denied before dispatch', async () => {
       const response = await call(prefix, 'POST', { kind: 'exec', argv: ['prepare', '--', 'exec', 'selected', '--', 'true'] });
       assert.equal(response.status, 403);
+      assert.equal((await response.json() as { error: { code: string } }).error.code, 'TOOL_NOT_GRANTED');
     });
-    grants(['exec']);
+    await grants(['exec']);
     await check('B4.2-host:owned binary output and independent EOF survive the real API', async () => {
       const input = Buffer.from([0, 255, 254, 128, 10, 13, 0]);
       const workspace = await uploadTree([{ path: 'stdin.bin', bytes: input }]);
@@ -183,15 +199,21 @@ export async function checkB4Host(context: {
       const status = await done.json() as { state: string; stdoutEOF: boolean; stderrEOF: boolean; exitCode: number };
       assert.equal(status.state, 'exited'); assert.equal(status.exitCode, 0);
       assert.equal(status.stdoutEOF, true); assert.equal(status.stderrEOF, true);
-      const output = await (await call(`${prefix}/${session.id}/output`)).json() as { chunks: { channel: string; sequence: number; offset: number; length: number; base64: string }[]; gap: boolean };
-      assert.equal(output.gap, false);
+      const output = await (await call(`${prefix}/${session.id}/output`)).json() as { chunks: { channel: string; sequence: number; offset: number; length: number; base64: string }[]; truncated: boolean; outputBytes: Record<string, number> };
+      // Artium reports a gap as truncated retention, with every chunk placed at its channel byte offset.
+      assert.equal(output.truncated, false);
+      assert.deepEqual(output.outputBytes, { stdout: input.length, stderr: 3 });
+      for (const channel of ['stdout', 'stderr']) {
+        let next = 0;
+        for (const chunk of output.chunks.filter(chunk => chunk.channel === channel)) { assert.equal(chunk.offset, next); next += chunk.length; }
+      }
       assert.deepEqual(Buffer.concat(output.chunks.filter(chunk => chunk.channel === 'stdout').map(chunk => Buffer.from(chunk.base64, 'base64'))), input);
       assert.deepEqual(Buffer.concat(output.chunks.filter(chunk => chunk.channel === 'stderr').map(chunk => Buffer.from(chunk.base64, 'base64'))), Buffer.from([255, 0, 128]));
       assert.equal((await call(`/v1/tools/kubernetes-axi/workspaces/${workspace}`, 'DELETE')).status, 204);
       await clean();
     });
     await check('B4.2-host:nonzero remote exit remains distinct from channel EOF', async () => {
-      grants(['exec']);
+      await grants(['exec']);
       const session = await start('fail');
       await call(`${prefix}/${session.id}/confirm`, 'POST', { digest: session.preview.digest });
       const response = await call(`${prefix}/${session.id}?wait=true`);
@@ -201,7 +223,7 @@ export async function checkB4Host(context: {
       await clean();
     });
     await check('B4.2-host:non-interactive attach retains separate channels and EOF', async () => {
-      grants(['attach']);
+      await grants(['attach']);
       const response = await call(prefix, 'POST', { kind: 'attach', argv: ['prepare', '--', 'attach', 'selected', '-n', 'synthetic-remote', '--quiet'] });
       assert.equal(response.status, 200, await response.clone().text());
       const session = await response.json() as { id: string; preview: { digest: string } };
@@ -214,19 +236,23 @@ export async function checkB4Host(context: {
       await clean();
     });
     await check('B4.2-host:cancellation terminates the child and removes its private files', async () => {
-      grants(['exec']);
+      await grants(['exec']);
       const session = await start('hold');
       const connected = once(server, 'upgrade', { signal: AbortSignal.timeout(10000) });
       await call(`${prefix}/${session.id}/confirm`, 'POST', { digest: session.preview.digest });
-      await connected;
-      const result = await call(`${prefix}/${session.id}`, 'DELETE');
-      assert.equal(result.status, 200);
-      assert.equal((await result.json() as { state: string }).state, 'cancelled');
-      assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 200);
+      const [, peer] = await connected as [IncomingMessage, Duplex];
+      const signal = AbortSignal.timeout(10000);
+      const stopped = Promise.race([once(peer, 'end', { signal }), once(peer, 'close', { signal })]);
+      // Artium answers cancellation with 204 after the child has exited and forgets the session.
+      assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 204);
+      await stopped;
+      assert.deepEqual(db.prepare("SELECT outcome FROM audit WHERE event = 'run-terminal' ORDER BY id DESC LIMIT 1").get(), { outcome: 'interrupted' });
+      assert.equal((await call(`${prefix}/${session.id}`)).status, 404);
+      assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 404);
       await clean();
     });
-    for (const [reason, status] of [['operation revocation', 403], ['credential revision change', 409]] as const) await check(`B4.2-host:${reason} denies retained output and cancels execution`, async () => {
-      grants(['exec']);
+    for (const reason of ['operation revocation', 'credential revision change'] as const) await check(`B4.2-host:${reason} denies retained output and cancels execution`, async () => {
+      await grants(['exec']);
       const session = await start('hold');
       try {
         const connected = once(server, 'upgrade', { signal: AbortSignal.timeout(10000) });
@@ -234,53 +260,63 @@ export async function checkB4Host(context: {
         const [, peer] = await connected as [IncomingMessage, Duplex];
         const signal = AbortSignal.timeout(10000);
         const stopped = Promise.race([once(peer, 'end', { signal }), once(peer, 'close', { signal })]);
+        assert.equal((await call(`${prefix}/${session.id}/output`)).status, 200);
         if (reason === 'operation revocation') await revoke();
-        else replaceCredential();
-        const denied = await call(`${prefix}/${session.id}/output`);
-        assert.equal(denied.status, status);
-        assert.equal((await call(`${prefix}/${session.id}`)).status, status);
+        else await replaceCredential();
+        // Artium reconciles live sessions before it answers the administrator, so the session is already cancelled and forgotten.
         await stopped;
+        assert.equal((await call(`${prefix}/${session.id}/output`)).status, 404);
+        assert.equal((await call(`${prefix}/${session.id}`)).status, 404);
         await clean();
       } finally { await call(`${prefix}/${session.id}`, 'DELETE'); }
     });
-    await check('B4.2-host:expiry terminates the child and marks the incomplete channels', async () => {
-      grants(['exec']);
-      const session = await start('hold', Buffer.alloc(0), { lifetimeSeconds: 1 });
+    await check('B4.2-host:expiry terminates the child and withholds its incomplete channels', async () => {
+      await grants(['exec']);
+      const session = await start('hold', Buffer.alloc(0), { lifetimeSeconds: 3 });
+      const connected = once(server, 'upgrade', { signal: AbortSignal.timeout(10000) });
       assert.equal((await call(`${prefix}/${session.id}/confirm`, 'POST', { digest: session.preview.digest })).status, 200);
+      const [, peer] = await connected as [IncomingMessage, Duplex];
+      const signal = AbortSignal.timeout(15000);
+      const stopped = Promise.race([once(peer, 'end', { signal }), once(peer, 'close', { signal })]);
+      // Artium never reports an expired session, so its unfinished channels cannot be presented as complete.
       const response = await call(`${prefix}/${session.id}?wait=true`);
-      assert.equal(response.status, 200, await response.clone().text());
-      const result = await response.json() as { state: string; stdoutEOF: boolean; stderrEOF: boolean };
-      assert.equal(result.state, 'expired');
-      assert.equal(result.stdoutEOF, false); assert.equal(result.stderrEOF, false);
+      assert.equal(response.status, 401, await response.clone().text());
+      assert.equal((await response.json() as { error: { code: string } }).error.code, 'TOKEN_EXPIRED');
+      await stopped;
+      assert.equal((await call(`${prefix}/${session.id}/output`)).status, 404);
+      assert.equal((await call(`${prefix}/${session.id}`)).status, 404);
       await clean();
     });
     await check('B4.2-host:bounded retained output exposes its gap and byte counts', async () => {
-      grants(['exec']);
+      await grants(['exec']);
       const session = await start('echo-bytes', Buffer.alloc(1024, 173), { outputBytes: 32 });
       await call(`${prefix}/${session.id}/confirm`, 'POST', { digest: session.preview.digest });
       await call(`${prefix}/${session.id}?wait=true`);
-      const result = await (await call(`${prefix}/${session.id}/output`)).json() as { gap: boolean; truncated: boolean; chunks: { length: number; base64: string }[] };
-      assert.equal(result.gap, true); assert.equal(result.truncated, true);
+      const result = await (await call(`${prefix}/${session.id}/output`)).json() as { truncated: boolean; outputBytes: Record<string, number>; chunks: { channel: string; offset: number; length: number; base64: string }[] };
+      assert.equal(result.truncated, true);
+      assert.deepEqual(result.outputBytes, { stdout: 1024, stderr: 3 });
       assert.equal(result.chunks.reduce((sum, chunk) => sum + Buffer.from(chunk.base64, 'base64').length, 0), 32);
+      // The retained window starts after the dropped bytes, so its first offset exposes the gap.
+      assert(result.chunks[0]!.offset > 0, JSON.stringify(result.chunks));
       await clean();
     });
     for (const [kind, argv, expected] of [
       ['logs', ['logs', 'selected', '-n', 'synthetic-remote', '-c', 'selected-container', '--follow'], 'synthetic followed log line'],
       ['watch', ['get', 'pods', '-n', 'synthetic-remote', '--watch-only', '-o', 'json'], 'selected'],
     ] as const) await check(`B4.2-host:${kind} streams output until cancellation`, async () => {
-      grants([kind]);
+      await grants([kind]);
       const created = await call(prefix, 'POST', { kind, argv });
       assert.equal(created.status, 200, await created.clone().text());
       const session = await created.json() as { id: string };
-      const response = await call(`${prefix}/${session.id}/output?waitMs=10000`);
+      const response = await call(`${prefix}/${session.id}/output?wait=true`);
       assert.equal(response.status, 200, await response.clone().text());
       const output = await response.json() as { chunks: { channel: string; base64: string }[]; stdoutEOF: boolean };
       assert.match(Buffer.concat(output.chunks.filter(chunk => chunk.channel === 'stdout').map(chunk => Buffer.from(chunk.base64, 'base64'))).toString('utf8'), new RegExp(expected), JSON.stringify(output));
       assert.equal(output.stdoutEOF, false);
-      assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 200);
+      assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 204);
       await clean();
     });
-    grants(['cp']);
+    await grants(['cp']);
     await check('B4.1-host:workspace upload container copy and artifact return preserve binary bytes', async () => {
       const binary = Buffer.from([0, 255, 254, 128, 10, 13, 0]);
       const manifest = Buffer.from('{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"synthetic"}}');
@@ -307,8 +343,8 @@ export async function checkB4Host(context: {
         assert.deepEqual(Buffer.from(await artifact.arrayBuffer()), binary);
         assert.equal(artifact.headers.get('x-artium-content-sha256'), createHash('sha256').update(binary).digest('hex'));
         assert.equal((await call(`${prefix}/${download}/artifacts/download.bin`, 'GET', undefined, other)).status, 404);
-        assert.equal((await call(`${prefix}/${download}`, 'DELETE')).status, 200);
-        assert.equal((await call(`${prefix}/${download}/artifacts/download.bin`)).status, 400);
+        assert.equal((await call(`${prefix}/${download}`, 'DELETE')).status, 204);
+        assert.equal((await call(`${prefix}/${download}/artifacts/download.bin`)).status, 404);
       } finally { assert.equal((await call(`/v1/tools/kubernetes-axi/workspaces/${workspace}`, 'DELETE')).status, 204); }
     });
     for (const [variant, fileArgs] of [
@@ -316,7 +352,7 @@ export async function checkB4Host(context: {
       ['recursive', ['--filename=workspace:manifests', '--recursive']],
       ['kustomize', ['-k', 'workspace:kustomize']],
     ] as const) await check(`B4.1-host:${variant} manifests are frozen and confirmed from the caller workspace`, async () => {
-      grants(['apply']);
+      await grants(['apply']);
       const name = `b4-${variant}`;
       const bytes = Buffer.from(JSON.stringify({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name, namespace: 'synthetic-b3' }, data: { value: variant } }));
       const workspace = await uploadTree([
@@ -328,7 +364,7 @@ export async function checkB4Host(context: {
       server.on('request', observe);
       try {
         const response = await call(prefix, 'POST', { kind: 'apply', argv: ['prepare', '--', 'apply', '-n', 'synthetic-b3', '--validate=false', ...fileArgs], workspace,
-          stdin: bytes.toString('utf8') });
+          ...(variant === 'stdin' ? { stdinBase64: bytes.toString('base64') } : {}) });
         assert.equal(response.status, 200, await response.clone().text());
         const session = await response.json() as { id: string; preview: { digest: string } };
         assert(session.preview, JSON.stringify(session));
@@ -347,7 +383,7 @@ export async function checkB4Host(context: {
     });
     for (const [variant, expected] of [['traversal', 'PATH_REFUSED'], ['link', 'PATH_REFUSED'], ['oversize', 'TRANSFER_LIMIT'], ['credential', 'CREDENTIAL_OUTPUT_REFUSED']] as const) {
       await check(`B4.1-host:${variant} container archives fail before artifact materialization`, async () => {
-        grants(['cp']);
+        await grants(['cp']);
         await writeFile(join(directory, 'container', 'files', 'binary.bin'), variant === 'credential' ? Buffer.from(environment.SYNTHETIC_TOKEN!) : Buffer.from([0, 255, 128]));
         copyFixtureVariant(variant === 'credential' ? 'safe' : variant);
         try {
@@ -358,7 +394,9 @@ export async function checkB4Host(context: {
           const status = await (await call(`${prefix}/${session.id}?wait=true`)).json() as { state: string; code: string; artifacts?: unknown };
           assert.equal(status.state, 'failed'); assert.equal(status.code, expected);
           assert.equal(status.artifacts, undefined);
-          assert.equal((await call(`${prefix}/${session.id}/artifacts/download.bin`)).status, 400);
+          // Artium refuses artifacts from a session that did not exit cleanly as not found.
+          assert.equal((await call(`${prefix}/${session.id}/artifacts/download.bin`)).status, 404);
+          await clean();
         } finally { copyFixtureVariant('safe'); }
       });
     }
@@ -369,7 +407,7 @@ export async function checkB4Host(context: {
     ]) await check(`B4.1-host:unsafe workspace declaration ${file.path} is refused before upload`, async () => {
       assert.equal((await call('/v1/tools/kubernetes-axi/workspaces', 'POST', { files: [file] })).status, 400);
     });
-    grants(['port-forward']);
+    await grants(['port-forward']);
     for (const code of ['EPIPE', 'ECONNRESET']) await check(`B4.3-host:${code} during startup remains observable after setup cleanup`, async () => {
       const failure = Object.assign(new Error('synthetic startup disconnect'), { code });
       await assert.rejects(forward({}, socket => { socket.destroy(failure); }), error => error === failure);
@@ -401,7 +439,7 @@ export async function checkB4Host(context: {
         ]);
         session.stopped.shutdown();
         const cancelled = await call(`${prefix}/${session.id}`, 'DELETE');
-        assert.equal(cancelled.status, 200);
+        assert.equal(cancelled.status, 204);
         await tunnel.closed;
         await session.stopped.wait();
         await assert.rejects(new Promise<void>((resolve, reject) => {
@@ -442,7 +480,7 @@ export async function checkB4Host(context: {
         session.stopped.shutdown();
         broken.destroy(); healthy?.destroy(); controller.abort();
         await tunnel.close();
-        assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 200);
+        assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 204);
         await assert.rejects(stopped.wait, error => error === failure);
         await session.stopped.wait();
         await clean();
@@ -457,7 +495,7 @@ export async function checkB4Host(context: {
         await setImmediate();
         await assert.rejects(session.stopped.wait, error => error === failure);
       } finally {
-        assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 200);
+        assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 204);
         await assert.rejects(session.stopped.wait, error => error === failure);
         await clean();
       }
@@ -470,14 +508,16 @@ export async function checkB4Host(context: {
         await setImmediate();
         await session.stopped.wait();
       } finally {
-        assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 200);
+        assert.equal((await call(`${prefix}/${session.id}`, 'DELETE')).status, 204);
         await session.stopped.wait();
         await clean();
       }
     });
-    for (const [reason, status] of [['revocation', 403], ['credential revision change', 409], ['expiry', 200]] as const) await check(`B4.3-host:${reason} removes loopback listeners and denies reconnection`, async () => {
-      grants(['port-forward']);
+    for (const reason of ['revocation', 'credential revision change', 'expiry'] as const) await check(`B4.3-host:${reason} removes loopback listeners and denies reconnection`, async () => {
+      await grants(['port-forward']);
       const session = await forward(reason === 'expiry' ? { lifetimeSeconds: 3 } : {});
+      // Wait from before expiry so Artium answers this request when the lifetime ends.
+      const expired = reason === 'expiry' ? call(`${prefix}/${session.id}?wait=true`) : undefined;
       try {
         const { openKubernetesTunnel } = await host('dist/src/cli/kubernetes-tunnel.js');
         const controller = new AbortController();
@@ -494,19 +534,19 @@ export async function checkB4Host(context: {
             const [bytes] = await once(socket, 'data', { signal }) as [Buffer];
             assert(bytes.length > 0);
           }
+          if (reason !== 'expiry') assert.equal((await call(`${prefix}/${session.id}`)).status, 200);
           session.stopped.shutdown();
           for (const stopped of disconnected) stopped.shutdown();
           if (reason === 'revocation') await revoke();
-          else if (reason === 'credential revision change') replaceCredential();
+          else if (reason === 'credential revision change') await replaceCredential();
           else {
-            const response = await call(`${prefix}/${session.id}?wait=true`);
-            assert.equal(response.status, status, await response.clone().text());
-            assert.equal((await response.json() as { state: string }).state, 'expired');
+            const response = await expired!;
+            assert.equal(response.status, 401, await response.clone().text());
+            assert.equal((await response.json() as { error: { code: string } }).error.code, 'TOKEN_EXPIRED');
           }
-          if (reason !== 'expiry') {
-            assert.equal((await call(`${prefix}/${session.id}/output`)).status, status);
-            assert.equal((await call(`${prefix}/${session.id}`)).status, status);
-          }
+          // Artium cancels and forgets the session before it answers, so neither its output nor its status remains readable.
+          assert.equal((await call(`${prefix}/${session.id}/output`)).status, 404);
+          assert.equal((await call(`${prefix}/${session.id}`)).status, 404);
           await tunnel.closed;
           await session.stopped.wait();
           await Promise.all(disconnected.map(stopped => stopped.wait()));
@@ -523,44 +563,47 @@ export async function checkB4Host(context: {
           await tunnel.close();
           await Promise.all(disconnected.map(stopped => stopped.wait()));
         }
-      } finally { session.stopped.shutdown(); await call(`${prefix}/${session.id}`, 'DELETE'); await session.stopped.wait(); }
+      } finally { session.stopped.shutdown(); await expired?.catch(() => undefined); await call(`${prefix}/${session.id}`, 'DELETE'); await session.stopped.wait(); }
     });
     await check('B4.3-host:ungranted raw and nested proxy effects are denied before forwarding', async () => {
       let upstream = 0;
       const observe = (): void => { upstream++; };
       server.on('request', observe);
       try {
-        for (const argv of [
-          ['get', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/selected'],
-          ['create', '--raw=/api/v1/namespaces/synthetic-b3/configmaps', '-f', '-'],
-          ['replace', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/selected', '-f', '-'],
-          ['patch', 'configmap', 'selected', '-n', 'synthetic-b3', '--type=merge', '-p', '{"data":{"value":"denied"}}'],
-          ['delete', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/selected'],
-          ['get', '--raw=/api/v1/namespaces/synthetic-remote/pods/selected/proxy/exec'],
+        // The hosted package grammar refuses raw bodies and nested proxy paths, and Artium's Raw API gate refuses the rest for a caller without a Raw API grant.
+        for (const [code, ...argv] of [
+          ['RAW_API_DENIED', 'get', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/selected'],
+          ['INVALID_INPUT', 'create', '--raw=/api/v1/namespaces/synthetic-b3/configmaps', '-f', '-'],
+          ['INVALID_INPUT', 'replace', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/selected', '-f', '-'],
+          ['RAW_API_DENIED', 'patch', 'configmap', 'selected', '-n', 'synthetic-b3', '--type=merge', '-p', '{"data":{"value":"denied"}}'],
+          ['RAW_API_DENIED', 'delete', '--raw=/api/v1/namespaces/synthetic-b3/configmaps/selected'],
+          ['INVALID_INPUT', 'get', '--raw=/api/v1/namespaces/synthetic-remote/pods/selected/proxy/exec'],
         ]) {
           const response = await call('/v1/tools/kubernetes-axi/run', 'POST', { args: ['native', '--', ...argv] });
-          assert.equal(response.status, 400, await response.clone().text());
-          assert.equal((await response.json() as { error: { code: string } }).error.code, 'FLAG_BLOCKED');
+          assert.equal(response.status, code === 'RAW_API_DENIED' ? 403 : 400, await response.clone().text());
+          assert.equal((await response.json() as { error: { code: string } }).error.code, code);
         }
         assert.equal(upstream, 0);
       } finally { server.off('request', observe); }
     });
     await check('B4.2-host:shutdown removes the process and session state before restart', async () => {
-      grants(['exec']);
+      await grants(['exec']);
       const session = await start('hold');
       const connected = once(server, 'upgrade', { signal: AbortSignal.timeout(10000) });
       await call(`${prefix}/${session.id}/confirm`, 'POST', { digest: session.preview.digest });
       await connected;
       await app.close();
       assert.deepEqual(await readdir(temporary), []);
+      await assert.rejects(readdir(sessions), { code: 'ENOENT' });
       const restarted = createApp({ db, audit: new Audit(db), runner: await Runner.create(join(directory, 'restarted-calls')),
-        resolver: new SharedIdentityResolver(store), adapters: [adapter], credentialStore: store, environment: {} });
+        resolver: new SharedIdentityResolver(store, db), adapters: [adapter], credentialStore: store, environment: {} });
       try {
         const restartedUrl = await restarted.listen({ host: '127.0.0.1', port: 0 });
         const response = await fetch(`${restartedUrl}${prefix}/${session.id}`, { headers: { authorization: headers.authorization! }, signal: AbortSignal.timeout(10000) });
         assert.equal(response.status, 404);
       } finally { await restarted.close(); }
       assert.deepEqual(await readdir(temporary), []);
+      await assert.rejects(readdir(sessions), { code: 'ENOENT' });
     });
   } finally {
     portForwardFixture(undefined);
