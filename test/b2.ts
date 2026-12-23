@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, chmodSync, symlinkSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { decode } from '@toon-format/toon';
 import { mutationFixture, checkMutations, effects as mutationEffects } from './b3.ts';
 import { remoteFixture, checkRemote, executionToken } from './remote.ts';
 import { checkB4Host } from './b4.ts';
+import { candidateFiles, hostedPackage, packageFiles } from './package-files.ts';
 import type { Socket } from 'node:net';
 import { once } from 'node:events';
 
@@ -1037,8 +1038,12 @@ try {
   const artiumRevision = selectedArtium ? execFileSync('git', ['-C', selectedArtium, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() : undefined;
   const packageSha256 = createHash('sha256').update(readFileSync(join(directory, packed[0].filename))).digest('hex');
   const artiumDirty = selectedArtium ? Boolean(execFileSync('git', ['-C', selectedArtium, 'status', '--porcelain', '--untracked-files=normal'], { encoding: 'utf8' }).trim()) : false;
-  const fixturePackageSha256 = selectedArtium ? createHash('sha256').update(readFileSync(join(selectedArtium, 'tools/fixtures/knowttl-kubernetes-axi-0.1.0.tgz'))).digest('hex') : undefined;
-  const fixturePending = Boolean(selectedArtium && (artiumDirty || fixturePackageSha256 !== packageSha256));
+  // Artium must host exactly this candidate's files, and its own inventory check must accept them.
+  const candidate = selectedArtium ? await candidateFiles(join(directory, packed[0].filename), join(directory, 'candidate')) : undefined;
+  if (candidate && !isDeepStrictEqual(await packageFiles(installed), candidate)) { console.error('The standalone installation must be this exact package'); process.exitCode = 1; }
+  const packageMatchesCandidate = selectedArtium ? isDeepStrictEqual(await packageFiles(hostedPackage(selectedArtium)), candidate)
+    && spawnSync(process.execPath, ['scripts/kubernetes-inventory.ts'], { cwd: selectedArtium, stdio: 'ignore', timeout: 60_000 }).status === 0 : undefined;
+  const fixturePending = Boolean(selectedArtium && (artiumDirty || !packageMatchesCandidate));
   const hostedCases = cases.filter(result => /^B4\.[123]-host:/.test(result.case));
   const hostedOutcome = hostedCases.length === 0 ? 'skipped' : hostedCases.some(result => result.outcome !== 'pass') ? 'failure' : 'executed';
   if (!process.exitCode && selectedArtium && hostedOutcome === 'skipped') process.exitCode = 2;
@@ -1046,12 +1051,12 @@ try {
   console.log(JSON.stringify({ tasks: taskArgument >= 0 ? [process.argv[taskArgument + 1]] : ['B2.1', 'B2.2', 'B2.3', 'B2.4', 'B3.1', 'B3.2', 'B3.3', 'B3.4'], outcome: process.exitCode === 2 ? 'pending' : process.exitCode ? 'failure' : 'pass', nativeOS: process.platform,
     artium: selectedArtium ? { outcome: hostedOutcome, cases: hostedCases,
       ...(hostedOutcome === 'skipped' ? { reason: 'No hosted cases were selected or completed.' } : {}), revision: artiumRevision,
-      sourceArchiveSha256: createHash('sha256').update(execFileSync('git', ['-C', selectedArtium, 'archive', artiumRevision!], { maxBuffer: 64 * 1024 * 1024 })).digest('hex'),
-      workingTreeDirty: artiumDirty, fixturePackageSha256, packageMatchesCandidate: fixturePackageSha256 === packageSha256 } : { outcome: 'skipped', reason: 'Real Artium journeys are opt-in; supply --artium <frozen-checkout>.' },
+      sourceArchiveSha256: createHash('sha256').update(execFileSync('git', ['-C', selectedArtium, 'archive', artiumRevision!], { maxBuffer: Infinity })).digest('hex'),
+      workingTreeDirty: artiumDirty, packageMatchesCandidate } : { outcome: 'skipped', reason: 'Real Artium journeys are opt-in; supply --artium <frozen-checkout>.' },
     packageSha256,
     kubectlPins: JSON.parse(readFileSync(join(installed, 'kubectl-pins.json'), 'utf8')),
     publicPaths: ['installed compact CLI', 'installed native kubectl route', ...(selectedArtium ? ['authenticated Artium workspace/session/tunnel APIs and loopback client'] : [])], network: 'isolated Linux network namespace; loopback only', fixtureHashes: hashes, cases,
     nativeWriteObserver: process.env.KUBERNETES_AXI_TEST_WRITE_OBSERVER_SHA256 ?? 'not supplied',
-    pending: [...(fixturePending ? ['A clean frozen Artium checkout pinned to this exact package digest is required.'] : []), ...(selectedArtium ? [] : ['Artium journeys require the separate opt-in verifier']), ...(process.env.KUBERNETES_AXI_TEST_WRITE_OBSERVER ? [] : ['B3.4 native write observation requires a pinned strace binary']), 'native Windows commissioning', 'live commissioning'] }, null, 2));
+    pending: [...(fixturePending ? ['A clean Artium checkout hosting exactly this candidate package, with an inventory that Artium accepts, is required.'] : []), ...(selectedArtium ? [] : ['Artium journeys require the separate opt-in verifier']), ...(process.env.KUBERNETES_AXI_TEST_WRITE_OBSERVER ? [] : ['B3.4 native write observation requires a pinned strace binary']), 'native Windows commissioning', 'live commissioning'] }, null, 2));
   rmSync(directory, { recursive: true, force: true });
 }

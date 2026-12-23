@@ -5,12 +5,13 @@ import { EventEmitter, once } from 'node:events';
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer, get, request } from 'node:https';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { mock } from 'node:test';
 import type { TLSSocket } from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import { decode } from '@toon-format/toon';
 import { deliverCredential } from './private-delivery.ts';
+import { candidateFiles, hostedPackage, packageFiles } from './package-files.ts';
 
 const [artiumArg, packArg, tarball, installed] = process.argv.slice(2);
 assert(artiumArg && packArg && tarball && installed, 'Expected Artium checkout, evidence pack, package tarball and standalone installation');
@@ -19,6 +20,7 @@ const pack = resolve(packArg);
 const host = (path: string) => import(pathToFileURL(join(artium, path)).href);
 const root = await mkdtemp(join(tmpdir(), 'kubernetes-axi-hosted-'));
 const calls = join(root, 'calls');
+const workflows = join(root, 'requests');
 const selected = 'synthetic-selected-token+/=';
 const competing = 'synthetic-developer-token+/=';
 const cases: { task: string; case: string; operation: string; variant: string; outcome: string }[] = [];
@@ -99,7 +101,7 @@ const origin = `https://localhost:${address.port}`;
 const store = createCredentialStore(db, provider);
 const runner = await Runner.create(calls);
 const adapter = await createKubernetesAdapter(new EmbeddedSecretSource(store),
-  join(artium, 'tools/node_modules/@knowttl/kubernetes-axi/bin/kubernetes-axi.js'), join(root, 'requests'));
+  join(hostedPackage(artium), 'bin/kubernetes-axi.js'), workflows);
 const app = createApp({ db, runner, credentialStore: store,
   audit: new Audit(db, Date.now, (line: string) => {
     auditLines.push(line);
@@ -112,26 +114,15 @@ async function check(caseId: string, operation: string, variant: string, action:
   cases.push({ task: 'B1.2', case: caseId, operation, variant, outcome: 'pass' });
 }
 
-async function packageFiles(directory: string) {
-  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
-  return Object.fromEntries(await Promise.all(entries.filter(entry => !entry.isDirectory()).map(async entry => {
-    const path = join(entry.parentPath, entry.name);
-    return [relative(directory, path), createHash('sha256').update(await readFile(path)).digest('hex')] as const;
-  })));
-}
-
 async function privateFile(path: string, content: string) {
   await writeFile(path, content, { mode: 0o600 });
 }
 
 try {
   // Artium must host this exact installed candidate, and its generated inventory must describe it.
-  const unpacked = join(root, 'unpacked');
-  await mkdir(unpacked);
-  execFileSync('tar', ['-xzf', tarball, '-C', unpacked]);
-  const candidate = await packageFiles(join(unpacked, 'package'));
+  const candidate = await candidateFiles(tarball, join(root, 'unpacked'));
   assert.deepEqual(await packageFiles(installed), candidate, 'The standalone installation must be this exact package');
-  assert.deepEqual(await packageFiles(join(artium, 'tools/node_modules/@knowttl/kubernetes-axi')), candidate, 'Artium must host this exact package');
+  assert.deepEqual(await packageFiles(hostedPackage(artium)), candidate, 'Artium must host this exact package');
   execFileSync(process.execPath, ['scripts/kubernetes-inventory.ts'], { cwd: artium });
   await seedToolUser(db);
   db.exec("DELETE FROM role_tools; INSERT INTO role_tools (role_id, tool) VALUES ('synthetic-role', 'kubernetes-axi'); UPDATE tools SET enabled = 1 WHERE name = 'kubernetes-axi'");
@@ -254,6 +245,7 @@ try {
     assert.doesNotMatch(result.stdout, /Unknown command/);
     assert.deepEqual(requests, []);
     assert.deepEqual(await readdir(calls), []);
+    await assert.rejects(readdir(workflows), { code: 'ENOENT' }, 'A denied write must leave no saved workflow request');
   });
   if (process.env.KUBERNETES_AXI_TEST_WRITE_OBSERVER) await check('CC-013', 'OP-030', 'native private channel with real encrypted-store and native-write observation', async () => {
     const nativeRoot = join(root, 'native-channel');
