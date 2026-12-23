@@ -388,7 +388,7 @@ In the guarded workflow, explicit multiple-name deletion and selector-based coll
 ## Development
 
 Node and npm are pinned in [package.json](package.json), with exact dependencies in package-lock.json.
-Verification also uses Python 3.12.3 and OpenSSL 3.0.13, plus `ip` and `prlimit`.
+Verification also uses Python 3.12.16 and OpenSSL 3.0.13, plus `ip` and `prlimit`.
 
 ```text
 npm ci
@@ -430,7 +430,11 @@ Container acceptance requires separate owner evidence and remains pending in the
   If the image is absent and cannot be built because the host has no working network or DNS, the helper prints the exact `docker build` command to run once with network access.
   Populate the host npm cache reported by `npm config get cache` before running offline checks.
   The container mounts that cache and the Go directories reported by `go env` when those paths exist on the host.
-  Before isolation starts, the `pretest` script downloads any Go modules missing from the module cache, so the first `npm test` needs Go and a reachable `GOPROXY`.
+  Before isolation starts, the `pretest` script makes the Python pinned in [.python-version](.python-version) available through [scripts/python.ts](scripts/python.ts).
+  It accepts a `python3` on `PATH` with that exact version, otherwise it uses the version installed by mise or installs it with `mise install`, always with attestation checks on.
+  Without mise, install that exact version yourself and put its `python3` first on `PATH`.
+  The Docker tier still runs the Python packaged in its image.
+  The `pretest` script then downloads any Go modules missing from the module cache, so the first `npm test` needs Go and a reachable `GOPROXY`.
   It uses the version pinned in [scripts/generate-metadata.ts](scripts/generate-metadata.ts), verifies modules against [upstream-modules.sum](upstream-modules.sum) and needs no network when they are cached.
   A failed preparation stops the check before any test runs.
   The tests themselves stay offline with `GOPROXY=off`.

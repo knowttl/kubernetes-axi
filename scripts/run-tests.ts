@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pinnedPythonPath } from './python.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const b2Shards = 4;
@@ -34,7 +35,7 @@ const jobs: Job[] = [
   ...Array.from({ length: b2Shards }, (_, index): Job => ({ name: `b2 shard ${index + 1}/${b2Shards}`, command: 'node', args: ['test/b2.ts', '--shard', `${index}/${b2Shards}`], isolated: true })),
   { name: 'transport', command: 'node', args: ['test/transport.ts'] },
   { name: 'generate-metadata', command: 'node', args: ['scripts/generate-metadata.ts', '--check'], environment: offline },
-  { name: 'verify B1.1', command: 'python3', args: ['scripts/verify.py', 'task', 'B1.1', '--mode', 'offline', '--pack', 'evidence'], isolated: true },
+  { name: 'verify B1.1', command: 'python3', args: ['scripts/verify.py', 'task', 'B1.1', '--mode', 'offline', '--pack', 'evidence'], environment: { PATH: pinnedPythonPath() ?? process.env.PATH }, isolated: true },
   { name: 'package-contract', command: 'node', args: ['test/package-contract.ts'], isolated: true },
   { name: 'generate-protobuf', command: 'node', args: ['scripts/generate-protobuf.ts', '--check'], environment: offline },
   { name: 'binary-cache', command: 'node', args: ['test/binary-cache.ts'] },

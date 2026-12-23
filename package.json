@@ -35,7 +35,7 @@
     "prepare": "npm run build",
     "build": "node scripts/check-binaries.ts && tsc",
     "lint": "tsc --noEmit && tsc -p tsconfig.tools.json && node scripts/check-network.ts",
-    "pretest": "node scripts/generate-metadata.ts --prepare",
+    "pretest": "node scripts/python.ts && node scripts/generate-metadata.ts --prepare",
     "test": "node scripts/netns.ts node scripts/run-tests.ts",
     "test:selective": "KUBERNETES_AXI_TEST_REQUIRE_NETNS=1 npm run check",
     "generate:metadata": "node scripts/generate-metadata.ts",
