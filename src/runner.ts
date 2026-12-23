@@ -247,7 +247,7 @@ export async function readCluster(identity: Identity | undefined, invocation: In
       if (invocation.command.effect === 'authorization') {
         const review = await session.finish(result.exitCode === 0);
         process.exitCode = result.exitCode;
-        return invocation.native ? result : review;
+        return invocation.native ? result : { ...review, ...(invocation.impersonated ? { impersonated: invocation.impersonated } : {}) };
       }
       if (result.exitCode !== 0) {
         // Expose a guarded refusal before falling back to the native failure.
@@ -269,7 +269,7 @@ export async function readCluster(identity: Identity | undefined, invocation: In
     if (client.clientVersion?.gitVersion !== pins.version) throw new Failure('BINARY_VERSION', 'Restore the recorded managed kubectl version.');
     const version = await raw('/version');
     compatibleVersion(version);
-    const provenance = { source, kubectlVersion: pins.version, kubectlSha256: digest };
+    const provenance = { source, kubectlVersion: pins.version, kubectlSha256: digest, ...(invocation.impersonated ? { impersonated: invocation.impersonated } : {}) };
     if (invocation.native) return await invoke(invocation.argv, 'native') as NativeOutput;
     const command = invocation.command.path;
     if (command === 'version') return { ...provenance, gitVersion: version.gitVersion };

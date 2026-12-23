@@ -28,6 +28,7 @@ export interface Invocation {
   help: boolean;
   home: boolean;
   versionProbe?: true;
+  impersonated?: { user?: string; groups: string[]; uid?: string };
 }
 
 const compactFlags: Record<string, string[]> = {
@@ -57,7 +58,7 @@ export function parse(args: string[], session = false): Invocation {
     }
     if (argv.length === 0 && ['prepare', 'preview', 'confirm', 'server-dry-run'].includes(arg) && args[index + 1] === '--help' && index + 2 === args.length) {
       const uses: Record<string, string> = { prepare: 'prepare -- <Kubernetes mutation>', preview: 'preview <request-key>', confirm: 'confirm <request-key> --digest <preview-digest> [--context <native-context>]', 'server-dry-run': 'server-dry-run -- <Kubernetes mutation>' };
-      return { ...own, native: false, command: { path: arg, aliases: [], flags: [], use: uses[arg]!, description: 'Prepare frozen targets, preview them offline, confirm their exact digest, or explicitly request server dry run.', effect: arg === 'preview' ? 'localRead' : 'clusterWrite' }, argv: [], positionals: [], flags: new Map(), help: true, home: false };
+      return { ...own, native: false, command: { path: arg, aliases: [], flags: [], use: uses[arg]!, description: 'Prepare frozen targets, preview them offline, confirm their exact digest, or explicitly request server dry run.', effect: arg === 'preview' ? 'localRead' : 'clusterWrite', access: arg === 'preview' ? 'read' : 'write' }, argv: [], positionals: [], flags: new Map(), help: true, home: false };
     }
     if (argv.length === 0 && ['prepare', 'server-dry-run'].includes(arg)) {
       if (args[index + 1] !== '--') throw new Failure('USAGE', `Use ${arg} -- <Kubernetes command and arguments>.`, 2);
@@ -82,7 +83,7 @@ export function parse(args: string[], session = false): Invocation {
       if (flags.has('context') && !own.nativeConfig) throw new Failure('USAGE', '--context on confirmation requires --native-config.', 2);
       workflow = { kind: arg as 'preview' | 'confirm', key, digest: flags.get('digest') ?? '' };
       validateSelection(own);
-      return { ...own, native: false, workflow, command: { path: arg, aliases: [], flags: [], use: arg, description: 'Inspect or confirm a frozen request.', effect: arg === 'preview' ? 'localRead' : 'clusterWrite' }, argv: [], positionals: [], flags, help: false, home: false };
+      return { ...own, native: false, workflow, command: { path: arg, aliases: [], flags: [], use: arg, description: 'Inspect or confirm a frozen request.', effect: arg === 'preview' ? 'localRead' : 'clusterWrite', access: arg === 'preview' ? 'read' : 'write' }, argv: [], positionals: [], flags, help: false, home: false };
     }
     if (arg === 'native' && argv.length === 0) {
       if (args[index + 1] !== '--') throw new Failure('USAGE', 'Use kubernetes-axi [--profile <name>] native -- <kubectl arguments>.', 2);
@@ -108,12 +109,13 @@ export function parse(args: string[], session = false): Invocation {
   if (['auth status', 'profile list', 'config path', 'doctor'].includes(localCommand)) {
     validateSelection(own);
     if (own.nativeConfig && localCommand === 'profile list') throw new Failure('USAGE', 'Profiles belong to standard configuration. Omit --native-config to list profiles; use doctor with --native-config to inspect the selected native identity.', 2);
-    return { native: false, ...own, command: { path: localCommand, aliases: [], flags: ['config', 'profile', 'help'].map(name => ({ name, short: '', type: name === 'help' ? 'bool' : 'string', default: '', noOpt: name === 'help' ? 'true' : '', usage: '', effect: 'argument' })), use: localCommand, description: 'Inspect standard credential configuration without a cluster request.', effect: 'localRead' }, argv, positionals: [], flags: new Map(), help: argv.some(arg => ['--help', '-h'].includes(arg)), home: false };
+    return { native: false, ...own, command: { path: localCommand, aliases: [], flags: ['config', 'profile', 'help'].map(name => ({ name, short: '', type: name === 'help' ? 'bool' : 'string', default: '', noOpt: name === 'help' ? 'true' : '', usage: '', effect: 'argument' })), use: localCommand, description: 'Inspect standard credential configuration without a cluster request.', effect: 'localRead', access: 'read' }, argv, positionals: [], flags: new Map(), help: argv.some(arg => ['--help', '-h'].includes(arg)), home: false };
   }
   // Resolve the longest command path while respecting values of inherited flags.
   let command = metadata.commands.find(item => item.path === '')!;
   const positionals: string[] = [];
   const flags = new Map<string, string>();
+  const impersonated: NonNullable<Invocation['impersonated']> = { groups: [] };
   const tokens = [...argv];
   let ended = false;
   let stdinInput = false;
@@ -171,6 +173,9 @@ export function parse(args: string[], session = false): Invocation {
         if (path !== '-' && (!process.env.TMPDIR || selected.startsWith('..') || isAbsolute(selected))) throw new Failure('WORKSPACE_REQUIRED', 'Session file inputs must come from the owned workspace.');
       }
     }
+    if (flag.name === 'as') impersonated.user = value;
+    if (flag.name === 'as-group') impersonated.groups.push(value);
+    if (flag.name === 'as-uid') impersonated.uid = value;
     flags.set(flag.name, flag.type === 'bool' ? (/^(true|1|t)$/i.test(value) ? 'true' : 'false') : value);
   }
   const help = flags.get('help') === 'true' || command.path === 'help';
@@ -224,9 +229,10 @@ export function parse(args: string[], session = false): Invocation {
       const writeInput = directWrite && ['fileRead', 'clusterWrite'].includes(flag.effect) && !['template', 'rm'].includes(name) || workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
       const boundedExecution = (guarded || command.path === 'debug') && ['stdin', 'tty', 'attach'].includes(name) && (flags.get(name) === 'false' || session && name === 'stdin');
       const raw = name === 'raw' && (command.path === 'get' || (Boolean(workflow) || directWrite) && command.effect === 'clusterWrite');
-      // The API server's impersonate RBAC decides; frozen workflows do not bind an impersonated identity yet.
+      // The API server's impersonate RBAC decides. Frozen workflows do not bind an impersonated identity yet.
       const impersonation = flag.effect === 'impersonation' && !workflow;
-      const subresourceRead = name === 'subresource' && command.access === 'read' && flags.get(name) !== 'token';
+      // These subresources return the object or a plain view of it. Others connect, execute or issue credentials.
+      const subresourceRead = name === 'subresource' && command.access === 'read' && ['status', 'scale', 'resize'].includes(flags.get(name)!);
       if (!(own.nativeConfig && flag.name === 'context') && !raw && !writeInput && !boundedExecution && !impersonation && !subresourceRead && !['argument', 'presentation'].includes(flag.effect)) throw new Failure('USAGE', `--${flag.name} is unavailable under the isolated bounded-read policy (${flag.effect}).`, 2);
       if (flag.name === 'output' && /file[=\s]|template-file/.test(flags.get(flag.name)!)) throw new Failure('USAGE', 'File templates require a later local-file capability.', 2);
     }
@@ -252,7 +258,7 @@ export function parse(args: string[], session = false): Invocation {
     }
   }
   validateSelection(own);
-  return { native, ...own, ...(session ? { session } : {}), ...(versionProbe ? { versionProbe: true } : {}), ...(workflow ? { workflow } : {}), command, argv, positionals, flags, help, home: command.path === '' && positionals.length === 0 };
+  return { native, ...own, ...(session ? { session } : {}), ...(versionProbe ? { versionProbe: true } : {}), ...(workflow ? { workflow } : {}), ...(impersonated.user !== undefined || impersonated.groups.length || impersonated.uid !== undefined ? { impersonated } : {}), command, argv, positionals, flags, help, home: command.path === '' && positionals.length === 0 };
 }
 
 function validateSelection(own: { config?: string; profile?: string; nativeConfig?: string; trustExec: boolean }): void {

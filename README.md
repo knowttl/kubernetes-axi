@@ -165,8 +165,11 @@ Generated grammar:
   Conflicting overrides fail before preparation makes API requests.
 - Credential overrides, server overrides, TLS bypass and generic proxy listeners are refused.
 - `--as`, `--as-group` and `--as-uid` are sent to the API server, whose `impersonate` RBAC decides.
-  Preparation, server dry run and confirmation still refuse them because a frozen request does not yet bind an impersonated identity.
-- `--subresource` is available on read commands such as `get`, except `--subresource=token`.
+  This covers native reads, compact `logs`, `describe`, `explain` and `rollout` reads, and `auth can-i` and `auth whoami` in both modes.
+  Compact output names the impersonated identity as `impersonated`.
+  Compact `get` and `top` refuse them, and preparation, server dry run and confirmation refuse them because a frozen request does not yet bind an impersonated identity.
+- `--subresource` on read commands such as `get` accepts only `status`, `scale` and `resize`, in exact lower case.
+  Every other value is refused.
   Unknown flags are rejected before any effect.
 - In 0.1.x, execution of editors, plugins and external render/diff helpers is refused before effects, including when writes are enabled.
   Run those tools outside the CLI, then submit their manifest or patch through preparation, preview and confirmation.
@@ -174,7 +177,11 @@ Generated grammar:
 - Raw routes are classified by API subresource position, including nested proxy routes, legacy proxy/watch routes and query-based watches.
   Namespace and object names such as `token`, `proxy`, `portforward`, `exec`, `attach` and `watch` do not by themselves require special capabilities; ordinary reads and mutations keep their usual policy.
   Raw execution, token issuance and proxy connections cannot bypass their explicit capability boundaries.
-- Every other raw GET is a read and the API server's RBAC decides, including deeper subresources and non-resource routes such as `/openapi/v2`, `/healthz` and `/livez`.
+- A raw GET is a read only in a canonical shape, and then the API server's RBAC decides.
+  Canonical shapes are `/api/v1/...` and `/apis/<group>/<version>/...`, including custom resources of any group, with lower-case resource and subresource segments.
+  The known non-resource reads are `/api`, `/apis`, `/version`, `/openapi/v2`, `/openapi/v3/...`, `/healthz/...`, `/livez/...`, `/readyz/...`, `/metrics` and `/metrics/slis`.
+  Every segment after the object name is checked for `proxy`, `portforward`, `exec`, `attach` and `token`, and every value of every `watch` or `follow` query parameter counts, in any letter case.
+  Other routes, such as `/logs` and `/debug/pprof`, a prefix before `/api`, upper-case segments and `;` in the path, are refused.
 - Secrets in text output are redacted, including literal, escaped, URI, form and base64 forms.
   Public native Secret reads and explicit raw Secret resource routes are refused; `get secrets` returns metadata only.
 - Runtime digest checks refuse stale generated metadata before credential resolution or API calls.
