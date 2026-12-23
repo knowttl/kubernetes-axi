@@ -12,8 +12,8 @@ import { pathToFileURL } from 'node:url';
 import { decode } from '@toon-format/toon';
 import { deliverCredential } from './private-delivery.ts';
 
-const [artiumArg, packArg, digest, installed] = process.argv.slice(2);
-assert(artiumArg && packArg && digest && installed, 'Expected Artium checkout, evidence pack, package digest and standalone installation');
+const [artiumArg, packArg, tarball, installed] = process.argv.slice(2);
+assert(artiumArg && packArg && tarball && installed, 'Expected Artium checkout, evidence pack, package tarball and standalone installation');
 const artium = resolve(artiumArg);
 const pack = resolve(packArg);
 const host = (path: string) => import(pathToFileURL(join(artium, path)).href);
@@ -112,22 +112,27 @@ async function check(caseId: string, operation: string, variant: string, action:
   cases.push({ task: 'B1.2', case: caseId, operation, variant, outcome: 'pass' });
 }
 
+async function packageFiles(directory: string) {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+  return Object.fromEntries(await Promise.all(entries.filter(entry => !entry.isDirectory()).map(async entry => {
+    const path = join(entry.parentPath, entry.name);
+    return [relative(directory, path), createHash('sha256').update(await readFile(path)).digest('hex')] as const;
+  })));
+}
+
 async function privateFile(path: string, content: string) {
   await writeFile(path, content, { mode: 0o600 });
 }
 
 try {
   // Artium must host this exact installed candidate, and its generated inventory must describe it.
-  for (const entry of await readdir(installed, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
-    const hosted = join(artium, 'tools/node_modules/@knowttl/kubernetes-axi', relative(installed, path));
-    assert.deepEqual(await readFile(hosted), await readFile(path), `Installed package differs: ${relative(installed, path)}`);
-  }
-  const inventory = JSON.parse(await readFile(join(artium, 'tools/inventories/kubernetes-axi.json'), 'utf8'));
-  for (const source of inventory.sources as { path: string; sha256: string }[]) {
-    assert.equal(createHash('sha256').update(await readFile(join(artium, 'tools/node_modules/@knowttl/kubernetes-axi', source.path))).digest('hex'), source.sha256);
-  }
+  const unpacked = join(root, 'unpacked');
+  await mkdir(unpacked);
+  execFileSync('tar', ['-xzf', tarball, '-C', unpacked]);
+  const candidate = await packageFiles(join(unpacked, 'package'));
+  assert.deepEqual(await packageFiles(installed), candidate, 'The standalone installation must be this exact package');
+  assert.deepEqual(await packageFiles(join(artium, 'tools/node_modules/@knowttl/kubernetes-axi')), candidate, 'Artium must host this exact package');
+  execFileSync(process.execPath, ['scripts/kubernetes-inventory.ts'], { cwd: artium });
   await seedToolUser(db);
   db.exec("DELETE FROM role_tools; INSERT INTO role_tools (role_id, tool) VALUES ('synthetic-role', 'kubernetes-axi'); UPDATE tools SET enabled = 1 WHERE name = 'kubernetes-axi'");
   store.replaceCredential('kubernetes-axi', { origin, auth: 'token', namespace,
@@ -356,7 +361,7 @@ try {
   assert(!journal.includes(privateKey) && !journal.includes(Buffer.from(privateKey).toString('base64')));
   console.log(JSON.stringify({ outcome: 'pass', cases, publicPath: 'real Artium CLI -> local server -> installed package -> pinned kubectl -> TLS fake',
     credentialCustody: process.env.KUBERNETES_AXI_TEST_WRITE_OBSERVER ? { nativeWriteObserverSha256: process.env.KUBERNETES_AXI_TEST_WRITE_OBSERVER_SHA256, storeObserver: 'SQLite triggers on real encrypted credential tables', delivery: 'explicit native private pipe; hosted native acquisition remains denied' } : { outcome: 'pending', prerequisite: 'pinned native write observer' },
-    policyScope: 'Host admission denies native scale, execution and token issuance to a caller without role write or Raw API grants before forwarding, after an administrator enables tool writes and Raw API read-writes through the public API, independently of broader synthetic upstream permissions', packageSha256: digest }));
+    policyScope: 'Host admission denies native scale, execution and token issuance to a caller without role write or Raw API grants before forwarding, after an administrator enables tool writes and Raw API read-writes through the public API, independently of broader synthetic upstream permissions', packageSha256: createHash('sha256').update(await readFile(tarball)).digest('hex') }));
 } finally {
   await app.close();
   mock.timers.reset();
