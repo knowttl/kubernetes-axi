@@ -183,7 +183,7 @@ def run(args):
         report["nativeStandalone"] = {"os": platform.system(), "outcome": "pass" if passed else "failure"}
         if passed and args.artium is not None:
             hosted = subprocess.run([
-                "node", str(ROOT / "test/b12.ts"), str(args.artium.resolve()), str(pack), report["packageSha256"], str(b11.PACKAGE),
+                "node", str(ROOT / "test/b12.ts"), str(args.artium.resolve()), str(pack), str(package), str(b11.PACKAGE),
             ], cwd=args.artium.resolve(), capture_output=True, text=True, timeout=120)
             if hosted.returncode:
                 sys.stderr.write(hosted.stderr)

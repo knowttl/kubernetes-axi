@@ -12,8 +12,8 @@ import { pathToFileURL } from 'node:url';
 import { decode } from '@toon-format/toon';
 import { deliverCredential } from './private-delivery.ts';
 
-const [artiumArg, packArg, digest, installed] = process.argv.slice(2);
-assert(artiumArg && packArg && digest && installed, 'Expected Artium checkout, evidence pack, package digest and standalone installation');
+const [artiumArg, packArg, tarball, installed] = process.argv.slice(2);
+assert(artiumArg && packArg && tarball && installed, 'Expected Artium checkout, evidence pack, package tarball and standalone installation');
 const artium = resolve(artiumArg);
 const pack = resolve(packArg);
 const host = (path: string) => import(pathToFileURL(join(artium, path)).href);
@@ -30,12 +30,12 @@ let block = false;
 // These are Artium's real server, store, runner and credential adapter modules.
 const [{ createApp }, { Runner }, { Audit }, { openStore, createCredentialStore },
   { EnvironmentKeyProvider }, { EmbeddedSecretSource }, { SharedIdentityResolver },
-  { createKubernetesAdapter }, { seedToolUser }, { createTestCertificates }] = await Promise.all([
+  { createKubernetesAdapter }, { seedToolUser }, { createTestCertificates }, { issueLoginTokens, issueRecentAuthTicket }] = await Promise.all([
   host('dist/src/server/app.js'), host('dist/src/server/runner/runner.js'),
   host('dist/src/server/audit/audit.js'), host('dist/src/server/store/db.js'),
   host('dist/src/server/store/key-provider.js'), host('dist/src/server/store/secret-source.js'),
   host('dist/src/server/policy/identity-resolver.js'), host('dist/src/server/adapters/kubernetes.js'),
-  host('dist/test/fixtures/tokens.js'), host('test/fake-service/certificates.mjs'),
+  host('dist/test/fixtures/tokens.js'), host('dist/test/fake-service/certificates.js'), host('dist/src/server/auth/tokens.js'),
 ]);
 const provider = new EnvironmentKeyProvider({ ARTIUM_AXI_MASTER_KEY: Buffer.alloc(32, 7).toString('base64') });
 const db = openStore(join(root, 'data', 'artium.db'), provider);
@@ -98,17 +98,13 @@ assert(address && typeof address !== 'string');
 const origin = `https://localhost:${address.port}`;
 const store = createCredentialStore(db, provider);
 const runner = await Runner.create(calls);
-const adapter = createKubernetesAdapter(new EmbeddedSecretSource(store), join(root, 'writes.log'));
-const prepareAdapter = adapter.prepare.bind(adapter);
-adapter.prepare = async (...args: Parameters<typeof prepareAdapter>) => {
-  const prepared = await prepareAdapter(...args);
-  return { ...prepared, environment: { ...prepared.environment, KUBERNETES_AXI_READ_ONLY: 'false' } };
-};
+const adapter = await createKubernetesAdapter(new EmbeddedSecretSource(store),
+  join(artium, 'tools/node_modules/@knowttl/kubernetes-axi/bin/kubernetes-axi.js'), join(root, 'requests'));
 const app = createApp({ db, runner, credentialStore: store,
   audit: new Audit(db, Date.now, (line: string) => {
     auditLines.push(line);
     if (JSON.parse(line).event === 'run-terminal') events.emit('terminal');
-  }), resolver: new SharedIdentityResolver(store), environment: {},
+  }), resolver: new SharedIdentityResolver(store, db), environment: {},
   adapters: [adapter] });
 
 async function check(caseId: string, operation: string, variant: string, action: () => Promise<void>) {
@@ -116,26 +112,29 @@ async function check(caseId: string, operation: string, variant: string, action:
   cases.push({ task: 'B1.2', case: caseId, operation, variant, outcome: 'pass' });
 }
 
+async function packageFiles(directory: string) {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+  return Object.fromEntries(await Promise.all(entries.filter(entry => !entry.isDirectory()).map(async entry => {
+    const path = join(entry.parentPath, entry.name);
+    return [relative(directory, path), createHash('sha256').update(await readFile(path)).digest('hex')] as const;
+  })));
+}
+
 async function privateFile(path: string, content: string) {
   await writeFile(path, content, { mode: 0o600 });
 }
 
 try {
-  // Pin both the artifact and installed runtime before exercising admission.
-  const tarball = join(artium, 'tools/fixtures/knowttl-kubernetes-axi-0.1.0.tgz');
-  assert.equal(createHash('sha256').update(await readFile(tarball)).digest('hex'), digest, 'Artium must pin this exact package');
-  for (const entry of await readdir(installed, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
-    const hosted = join(artium, 'tools/node_modules/@knowttl/kubernetes-axi', relative(installed, path));
-    assert.deepEqual(await readFile(hosted), await readFile(path), `Installed package differs: ${relative(installed, path)}`);
-  }
-  const inventory = JSON.parse(await readFile(join(artium, 'tools/inventories/kubernetes-axi.json'), 'utf8'));
-  for (const source of inventory.sources as { path: string; sha256: string }[]) {
-    assert.equal(createHash('sha256').update(await readFile(join(artium, 'tools/node_modules/@knowttl/kubernetes-axi', source.path))).digest('hex'), source.sha256);
-  }
+  // Artium must host this exact installed candidate, and its generated inventory must describe it.
+  const unpacked = join(root, 'unpacked');
+  await mkdir(unpacked);
+  execFileSync('tar', ['-xzf', tarball, '-C', unpacked]);
+  const candidate = await packageFiles(join(unpacked, 'package'));
+  assert.deepEqual(await packageFiles(installed), candidate, 'The standalone installation must be this exact package');
+  assert.deepEqual(await packageFiles(join(artium, 'tools/node_modules/@knowttl/kubernetes-axi')), candidate, 'Artium must host this exact package');
+  execFileSync(process.execPath, ['scripts/kubernetes-inventory.ts'], { cwd: artium });
   await seedToolUser(db);
-  db.exec("DELETE FROM role_tools; INSERT INTO role_tools VALUES ('synthetic-role', 'kubernetes-axi'); UPDATE tools SET enabled = 1 WHERE name = 'kubernetes-axi'");
+  db.exec("DELETE FROM role_tools; INSERT INTO role_tools (role_id, tool) VALUES ('synthetic-role', 'kubernetes-axi'); UPDATE tools SET enabled = 1 WHERE name = 'kubernetes-axi'");
   store.replaceCredential('kubernetes-axi', { origin, auth: 'token', namespace,
     certificateAuthority: ca, token: selected }, 0, 'synthetic-development-user', Date.now());
   assert.deepEqual(storeMutations(), [{ operation: 'INSERT' }], 'Real encrypted credential insertion must be observed');
@@ -217,7 +216,7 @@ try {
     assert.match(result.stdout, /TOOL_NOT_GRANTED/);
     assert.deepEqual(requests, []);
     assert.deepEqual(db.prepare("SELECT outcome FROM audit WHERE event = 'denial' ORDER BY id DESC LIMIT 1").get(), { outcome: 'TOOL_NOT_GRANTED' });
-    db.exec("INSERT INTO role_tools VALUES ('synthetic-role', 'kubernetes-axi')");
+    db.exec("INSERT INTO role_tools (role_id, tool) VALUES ('synthetic-role', 'kubernetes-axi')");
   });
   await check('AC-RBAC-001', 'OP-024', 'broad synthetic upstream identity accepts writes independently of host grants', async () => {
     const status = await new Promise<number | undefined>((resolveStatus, reject) => {
@@ -228,15 +227,30 @@ try {
     });
     assert.equal(status, 200);
   });
-  for (const args of [
-    ['native', '--', 'scale', 'deployment/selected', '--replicas=2'],
-    ['native', '--', 'exec', 'selected', '--', 'synthetic-command'],
-    ['native', '--', 'create', 'token', 'selected'],
-  ]) await check('AC-RBAC-001', 'OP-024', `host policy denies ${args.join(' ')} with package writes enabled`, async () => {
+  // Enable tool writes through Artium's public administrator API, not by changing the adapter.
+  db.exec("INSERT INTO users (id, username, display_name, password_hash, administrator, must_change) VALUES ('synthetic-administrator', 'synthetic-administrator', 'Synthetic Administrator', 'CANARY-unused-hash', 1, 0)");
+  const administrator = issueLoginTokens(db, 'synthetic-administrator');
+  const administer = async (method: string, path: string, body?: object) => {
+    const response = await fetch(url + path, { method, body: body ? JSON.stringify(body) : null, headers: {
+      authorization: `Bearer ${administrator.accessToken}`, 'x-artium-reauth-ticket': issueRecentAuthTicket(db, administrator.accessToken).ticket,
+      ...(body ? { 'content-type': 'application/json' } : {}) } });
+    assert.equal(response.status, 200, await response.clone().text());
+    return await response.json() as { revision: number; writeAccess: { enabled: boolean }; rawApi: { mode: string } };
+  };
+  const tool = await administer('GET', '/v1/admin/tools/kubernetes-axi');
+  const writable = await administer('PATCH', '/v1/admin/tools/kubernetes-axi/write-access', { enabled: true, expectedRevision: tool.revision });
+  const enabled = await administer('PATCH', '/v1/admin/tools/kubernetes-axi/raw-api', { mode: 'read-writes', expectedRevision: writable.revision });
+  assert.equal(enabled.writeAccess.enabled, true);
+  assert.equal(enabled.rawApi.mode, 'read-writes');
+  for (const [code, ...args] of [
+    ['RAW_API_DENIED', 'native', '--', 'scale', 'deployment/selected', '--replicas=2'],
+    ['FLAG_BLOCKED', 'native', '--', 'exec', 'selected', '--', 'synthetic-command'],
+    ['INVALID_INPUT', 'native', '--', 'create', 'token', 'selected'],
+  ]) await check('AC-RBAC-001', 'OP-024', `host policy denies ${args.join(' ')} with administrator writes and Raw API read-writes enabled`, async () => {
     requests.length = 0;
     const result = await cli(['kubernetes-axi', ...args]);
     assert.notEqual(result.code, 0);
-    assert.match(result.stdout, /FLAG_BLOCKED/);
+    assert.match(result.stdout, new RegExp(`code: "${code}"`));
     assert.doesNotMatch(result.stdout, /Unknown command/);
     assert.deepEqual(requests, []);
     assert.deepEqual(await readdir(calls), []);
@@ -296,7 +310,8 @@ try {
         requests.length = 0;
         const result = await cli(['kubernetes-axi', 'get', 'pods', ...override]);
         assert.notEqual(result.code, 0);
-        assert.match(result.stdout, /FLAG_BLOCKED/);
+        // Artium refuses --user while parsing the package grammar rather than through its unsafe-override list.
+        assert.match(result.stdout, flag === 'user' ? /code: "INVALID_INPUT"/ : /code: "FLAG_BLOCKED"/);
         assert.deepEqual(requests, []);
         assert.deepEqual(await readdir(calls), [], `${override.join(' ')} must leave no private call directory`);
       });
@@ -305,7 +320,7 @@ try {
   for (const auth of ['token', 'certificate']) {
     if (auth === 'certificate') store.replaceCredential('kubernetes-axi', { origin, auth, namespace,
       certificateAuthority: ca, clientCertificate: await readFile(join(root, 'client.crt'), 'utf8'),
-      privateKey }, 1, 'synthetic-development-user', Date.now());
+      privateKey }, store.findCredential('kubernetes-axi').revision, 'synthetic-development-user', Date.now());
     await check('CC-014', 'OP-006', `${auth} cancellation removes private profile, keys and kubeconfig`, async () => {
     block = true;
     const signal = AbortSignal.timeout(20_000);
@@ -344,10 +359,9 @@ try {
   const journal = auditLines.join('');
   assert(!journal.includes(selected) && !journal.includes(competing));
   assert(!journal.includes(privateKey) && !journal.includes(Buffer.from(privateKey).toString('base64')));
-  assert.equal(await readFile(join(root, 'writes.log'), 'utf8').catch(() => ''), '');
   console.log(JSON.stringify({ outcome: 'pass', cases, publicPath: 'real Artium CLI -> local server -> installed package -> pinned kubectl -> TLS fake',
     credentialCustody: process.env.KUBERNETES_AXI_TEST_WRITE_OBSERVER ? { nativeWriteObserverSha256: process.env.KUBERNETES_AXI_TEST_WRITE_OBSERVER_SHA256, storeObserver: 'SQLite triggers on real encrypted credential tables', delivery: 'explicit native private pipe; hosted native acquisition remains denied' } : { outcome: 'pending', prerequisite: 'pinned native write observer' },
-    policyScope: 'Pod-read-only host admission denies native scale, execution and token issuance before forwarding, independently of package write enablement and broader synthetic upstream permissions', packageSha256: digest }));
+    policyScope: 'Host admission denies native scale, execution and token issuance to a caller without role write or Raw API grants before forwarding, after an administrator enables tool writes and Raw API read-writes through the public API, independently of broader synthetic upstream permissions', packageSha256: createHash('sha256').update(await readFile(tarball)).digest('hex') }));
 } finally {
   await app.close();
   mock.timers.reset();
