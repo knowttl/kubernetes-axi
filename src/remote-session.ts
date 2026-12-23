@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { ClusterTransport } from './transport.js';
+import { ClusterTransport, forwardedHeaders } from './transport.js';
 import type { Duplex } from 'node:stream';
 import { Failure } from './errors.js';
 
@@ -34,7 +34,7 @@ export async function remoteSession(config: RemoteConfig, namespace: string, tar
       ...(cluster['tls-server-name'] ? { servername: cluster['tls-server-name'] } : {}),
       ...(user['client-certificate-data'] ? { cert: Buffer.from(user['client-certificate-data'], 'base64') } : {}),
       ...(user['client-key-data'] ? { key: Buffer.from(user['client-key-data'], 'base64') } : {}),
-      headers: { ...incoming.headers, host: new URL(cluster.server).host, ...(user.token ? { authorization: `Bearer ${user.token}` } : {}) },
+      headers: { ...forwardedHeaders(incoming), host: new URL(cluster.server).host, ...(user.token ? { authorization: `Bearer ${user.token}` } : {}) },
     });
     call.on('upgrade', (reply, upstream, upstreamHead) => {
       sockets.add(upstream);

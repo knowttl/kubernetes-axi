@@ -28,6 +28,7 @@ Hosted workspace transfer, byte sessions, followed logs, watches and multi-port 
 In 0.1.x, run editors, plugins and external render/diff helpers outside the CLI, then prepare the resulting manifest or patch and confirm its preview.
 Their execution inside the CLI is refused before effects.
 Generic proxy listeners and credential overrides remain refused.
+Impersonation with --as, --as-group and --as-uid outside preparation, server dry run and confirmation, --subresource=status, scale or resize on reads, and canonical raw GET routes other than watch, follow, proxy, port-forward, exec, attach, token and Secret routes go to the API server, whose RBAC decides.
 Native completion, options, plugin list and version --client=true work without credentials.
 In 0.1.x, run diff and its external helpers outside the CLI.
 Submit resulting changes through prepare, preview and confirm.

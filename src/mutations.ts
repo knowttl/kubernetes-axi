@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { ClusterTransport } from './transport.js';
+import { ClusterTransport, forwardedHeaders } from './transport.js';
 import { readFile, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -125,10 +125,10 @@ export async function mutationSession(configFile: string, invocation: Invocation
   let bytes = 0;
   const deadline = Date.now() + 15_000;
   let credentialIssuance = invocation.command.path === 'create token';
-  const upstream = async (method: string, path: string, body?: unknown, contentType = 'application/json', wire?: string): Promise<Reply> => {
+  const upstream = async (method: string, path: string, body?: unknown, contentType = 'application/json', wire?: string, impersonation: Record<string, string[]> = {}): Promise<Reply> => {
     if (++count > 256 || Date.now() >= deadline) throw new Failure('UPSTREAM_TIMEOUT', 'The bounded operation exhausted its request or time budget.');
     if (!/^\/(?:api(?:\/|\?|$)|apis(?:\/|\?|$)|version(?:\?|$)|openapi\/)/.test(path) || path.includes('..') || /\/\/|%2f|%2e/i.test(path)) throw new Failure('USAGE', 'Only discovered Kubernetes API routes are supported.', 2);
-    const effect = path.startsWith('/openapi/') ? 'read' : classifyRoute(method, path).effect;
+    const effect = classifyRoute(method, path).effect;
     if (['connection', 'execution'].includes(effect) || effect === 'credentials' && !credentialIssuance) throw new Failure('EFFECT_UNCLASSIFIED', 'This route requires its explicit bounded execution or acquisition capability.');
     let token = user.token;
     let cert = user['client-certificate-data'] ? Buffer.from(user['client-certificate-data'], 'base64').toString() : undefined;
@@ -146,7 +146,7 @@ export async function mutationSession(configFile: string, invocation: Invocation
     return await new Promise<Reply>((resolve, reject) => {
       const call = transport.request(new URL(cluster.server.replace(/\/$/, '') + path), { method, ca: Buffer.from(cluster['certificate-authority-data'], 'base64'),
         ...(cluster['tls-server-name'] ? { servername: cluster['tls-server-name'] } : {}), ...(cert ? { cert } : {}), ...(key ? { key } : {}), signal,
-        headers: { accept: 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(payload === undefined ? {} : { 'content-type': contentType, 'content-length': Buffer.byteLength(payload) }) },
+        headers: { accept: 'application/json', ...impersonation, ...(token ? { authorization: `Bearer ${token}` } : {}), ...(payload === undefined ? {} : { 'content-type': contentType, 'content-length': Buffer.byteLength(payload) }) },
       }, response => {
         const chunks: Buffer[] = [];
         response.on('data', (chunk: Buffer) => {
@@ -344,14 +344,17 @@ export async function mutationSession(configFile: string, invocation: Invocation
         const input = Buffer.concat(chunks);
         const protobuf = String(incoming.headers['content-type']).includes('application/vnd.kubernetes.protobuf');
         const body: unknown = !input.length ? undefined : protobuf ? (await import('./protobuf.js')).decodeKubernetes(input) : JSON.parse(input.toString());
+        const impersonation = Object.fromEntries(Object.entries(forwardedHeaders(incoming)).filter(([name]) => name.startsWith('impersonate-')));
+        // Frozen workflows bind the caller identity, so an impersonated request there must fail rather than run as the caller.
+        if (Object.keys(impersonation).length && invocation.command.effect !== 'authorization') throw new Failure('USAGE', 'Impersonation is available only for direct reads and authorization reviews.', 2);
         let reply: Reply;
         if (method === 'GET') {
-          reply = await upstream(method, path);
+          reply = await upstream(method, path, undefined, undefined, undefined, impersonation);
           if (reply.status === 404 && invocation.command.path === 'scale') failure = new Failure('RESOURCE_NOT_FOUND', 'The selected scale target was not found.', 1, { upstreamStatus: 404 });
           if (workflow?.kind === 'prepare' && reply.status < 300 && (reply.body.metadata?.uid || reply.body.items)) await remember(path, reply);
         } else if (invocation.command.effect === 'authorization') {
           if (method !== 'POST' || !/^\/apis\/(?:authorization.k8s.io\/v1\/(?:selfsubjectaccessreviews|selfsubjectrulesreviews)|authentication.k8s.io\/v1(?:beta1|alpha1)?\/selfsubjectreviews)$/.test(path.split('?')[0]!)) throw new Failure('EFFECT_UNCLASSIFIED', 'Only the selected non-persistent review API is allowed.');
-          reply = await upstream(method, path, body);
+          reply = await upstream(method, path, body, undefined, undefined, impersonation);
           reviews.push({ operation: operation(method, path), upstreamStatus: reply.status, status: reply.body.status });
         } else {
           requireWrites();
