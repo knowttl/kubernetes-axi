@@ -262,7 +262,8 @@
       ],
       "use": "kubectl",
       "description": "kubectl controls the Kubernetes cluster manager",
-      "effect": "local"
+      "effect": "local",
+      "access": "read"
     },
     {
       "path": "alpha",
@@ -523,7 +524,8 @@
       ],
       "use": "alpha",
       "description": "Commands for features in alpha",
-      "effect": "local"
+      "effect": "local",
+      "access": "read"
     },
     {
       "path": "annotate",
@@ -947,6 +949,7 @@
       "use": "annotate [--overwrite] (-f FILENAME | TYPE NAME) KEY_1=VAL_1 ... KEY_N=VAL_N [--resource-version=version]",
       "description": "Update the annotations on a resource",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -1285,7 +1288,8 @@
       ],
       "use": "api-resources",
       "description": "Print the supported API resources on the server",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "api-versions",
@@ -1546,7 +1550,8 @@
       ],
       "use": "api-versions",
       "description": "Print the supported API versions on the server, in the form of \"group/version\"",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "apply",
@@ -2033,6 +2038,7 @@
       "use": "apply (-f FILENAME | -k DIRECTORY)",
       "description": "Apply a configuration to a resource by file name or stdin",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -2401,6 +2407,7 @@
       "use": "edit-last-applied (RESOURCE/NAME | -f FILENAME)",
       "description": "Edit latest last-applied-configuration annotations of a resource/object",
       "effect": "execution",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -2733,6 +2740,7 @@
       "use": "set-last-applied -f FILENAME",
       "description": "Set the last-applied-configuration annotation on a live object to match the contents of a file",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -3056,6 +3064,7 @@
       "use": "view-last-applied (TYPE [NAME | -l label] | TYPE/NAME | -f FILENAME)",
       "description": "View the latest last-applied-configuration annotations of a resource/object",
       "effect": "read",
+      "access": "read",
       "operations": [
         "OP-002",
         "OP-003",
@@ -3369,7 +3378,8 @@
       ],
       "use": "attach (POD | TYPE/NAME) -c CONTAINER",
       "description": "Attach to a running container",
-      "effect": "execution"
+      "effect": "execution",
+      "access": "write"
     },
     {
       "path": "auth",
@@ -3631,6 +3641,7 @@
       "use": "auth",
       "description": "Inspect authorization",
       "effect": "authorization",
+      "access": "read",
       "operations": [
         "OP-021"
       ]
@@ -3940,6 +3951,7 @@
       "use": "can-i VERB [TYPE | TYPE/NAME | NONRESOURCEURL]",
       "description": "Check whether an action is allowed",
       "effect": "authorization",
+      "access": "read",
       "operations": [
         "OP-021"
       ]
@@ -4294,6 +4306,7 @@
       "use": "reconcile -f FILENAME",
       "description": "Reconciles rules for RBAC role, role binding, cluster role, and cluster role binding objects",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -4599,6 +4612,7 @@
       "use": "whoami",
       "description": "Experimental: Check self subject attributes",
       "effect": "authorization",
+      "access": "read",
       "operations": [
         "OP-028"
       ]
@@ -4998,6 +5012,7 @@
       "use": "autoscale (-f FILENAME | TYPE NAME | TYPE/NAME) [--min=MINPODS] --max=MAXPODS [--cpu-percent=CPU]",
       "description": "Auto-scale a deployment, replica set, stateful set, or replication controller",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -5265,6 +5280,7 @@
       "use": "certificate SUBCOMMAND",
       "description": "Modify certificate resources",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-011",
         "OP-022"
@@ -5602,6 +5618,7 @@
       "use": "approve (-f FILENAME | NAME)",
       "description": "Approve a certificate signing request",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-011",
         "OP-022"
@@ -5939,6 +5956,7 @@
       "use": "deny (-f FILENAME | NAME)",
       "description": "Deny a certificate signing request",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-011",
         "OP-022"
@@ -6203,7 +6221,8 @@
       ],
       "use": "cluster-info",
       "description": "Display cluster information",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "cluster-info dump",
@@ -6536,7 +6555,8 @@
       ],
       "use": "dump",
       "description": "Dump relevant information for debugging and diagnosis",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "completion",
@@ -6797,7 +6817,8 @@
       ],
       "use": "completion SHELL",
       "description": "Output shell completion code for the specified shell (bash, zsh, fish, or powershell)",
-      "effect": "local"
+      "effect": "local",
+      "access": "read"
     },
     {
       "path": "config",
@@ -7058,7 +7079,8 @@
       ],
       "use": "config SUBCOMMAND",
       "description": "Modify kubeconfig files",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config current-context",
@@ -7319,7 +7341,8 @@
       ],
       "use": "current-context",
       "description": "Display the current-context",
-      "effect": "localRead"
+      "effect": "localRead",
+      "access": "read"
     },
     {
       "path": "config delete-cluster",
@@ -7580,7 +7603,8 @@
       ],
       "use": "delete-cluster NAME",
       "description": "Delete the specified cluster from the kubeconfig",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config delete-context",
@@ -7841,7 +7865,8 @@
       ],
       "use": "delete-context NAME",
       "description": "Delete the specified context from the kubeconfig",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config delete-user",
@@ -8102,7 +8127,8 @@
       ],
       "use": "delete-user NAME",
       "description": "Delete the specified user from the kubeconfig",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config get-clusters",
@@ -8363,7 +8389,8 @@
       ],
       "use": "get-clusters",
       "description": "Display clusters defined in the kubeconfig",
-      "effect": "localRead"
+      "effect": "localRead",
+      "access": "read"
     },
     {
       "path": "config get-contexts",
@@ -8642,7 +8669,8 @@
       ],
       "use": "get-contexts [(-o|--output=)name)]",
       "description": "Describe one or many contexts",
-      "effect": "localRead"
+      "effect": "localRead",
+      "access": "read"
     },
     {
       "path": "config get-users",
@@ -8903,7 +8931,8 @@
       ],
       "use": "get-users",
       "description": "Display users defined in the kubeconfig",
-      "effect": "localRead"
+      "effect": "localRead",
+      "access": "read"
     },
     {
       "path": "config rename-context",
@@ -9164,7 +9193,8 @@
       ],
       "use": "rename-context CONTEXT_NAME NEW_NAME",
       "description": "Rename a context from the kubeconfig file",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config set",
@@ -9434,7 +9464,8 @@
       ],
       "use": "set PROPERTY_NAME PROPERTY_VALUE",
       "description": "Set an individual value in a kubeconfig file",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config set-cluster",
@@ -9713,7 +9744,8 @@
       ],
       "use": "set-cluster NAME [--server=server] [--certificate-authority=path/to/certificate/authority] [--insecure-skip-tls-verify=true] [--tls-server-name=example.com]",
       "description": "Set a cluster entry in kubeconfig",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config set-context",
@@ -9983,7 +10015,8 @@
       ],
       "use": "set-context [NAME | --current] [--cluster=cluster_nickname] [--user=user_nickname] [--namespace=namespace]",
       "description": "Set a context entry in kubeconfig",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config set-credentials",
@@ -10325,7 +10358,8 @@
       ],
       "use": "set-credentials NAME [--client-certificate=path/to/certfile] [--client-key=path/to/keyfile] [--token=bearer_token] [--username=basic_user] [--password=basic_password] [--auth-provider=provider_name] [--auth-provider-arg=key=value] [--exec-command=exec_command] [--exec-api-version=exec_api_version] [--exec-arg=arg] [--exec-env=key=value]",
       "description": "Set a user entry in kubeconfig",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config unset",
@@ -10586,7 +10620,8 @@
       ],
       "use": "unset PROPERTY_NAME",
       "description": "Unset an individual value in a kubeconfig file",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config use-context",
@@ -10849,7 +10884,8 @@
       ],
       "use": "use-context CONTEXT_NAME",
       "description": "Set the current-context in a kubeconfig file",
-      "effect": "localWrite"
+      "effect": "localWrite",
+      "access": "write"
     },
     {
       "path": "config view",
@@ -11182,7 +11218,8 @@
       ],
       "use": "view",
       "description": "Display merged kubeconfig settings or a specified kubeconfig file",
-      "effect": "credentials"
+      "effect": "credentials",
+      "access": "write"
     },
     {
       "path": "cordon",
@@ -11462,6 +11499,7 @@
       "use": "cordon NODE",
       "description": "Mark node as unschedulable",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-011",
         "OP-014"
@@ -11753,7 +11791,8 @@
       ],
       "use": "cp <file-spec-src> <file-spec-dest>",
       "description": "Copy files and directories to and from containers",
-      "effect": "transfer"
+      "effect": "transfer",
+      "access": "write"
     },
     {
       "path": "create",
@@ -12159,6 +12198,7 @@
       "use": "create -f FILENAME",
       "description": "Create a resource from a file or from stdin",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -12543,6 +12583,7 @@
       "use": "clusterrole NAME --verb=verb --resource=resource.group [--resource-name=resourcename] [--dry-run=server|client|none]",
       "description": "Create a cluster role",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -12909,6 +12950,7 @@
       "use": "clusterrolebinding NAME --clusterrole=NAME [--user=username] [--group=groupname] [--serviceaccount=namespace:serviceaccountname] [--dry-run=server|client|none]",
       "description": "Create a cluster role binding for a particular cluster role",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -13286,6 +13328,7 @@
       "use": "configmap NAME [--from-file=[key=]source] [--from-literal=key1=value1] [--dry-run=server|client|none]",
       "description": "Create a config map from a local file, directory or literal value",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -13654,6 +13697,7 @@
       "use": "cronjob NAME --image=image --schedule='0/5 * * * ?' -- [COMMAND] [args...]",
       "description": "Create a cron job with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -14022,6 +14066,7 @@
       "use": "deployment NAME --image=image -- [COMMAND] [args...]",
       "description": "Create a deployment with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -14399,6 +14444,7 @@
       "use": "ingress NAME --rule=host/path=service:port[,tls[=secret]] ",
       "description": "Create an ingress with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -14756,6 +14802,7 @@
       "use": "job NAME --image=image [--from=cronjob/name] -- [COMMAND] [args...]",
       "description": "Create a job with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -15097,6 +15144,7 @@
       "use": "namespace NAME [--dry-run=server|client|none]",
       "description": "Create a namespace with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -15465,6 +15513,7 @@
       "use": "poddisruptionbudget NAME --selector=SELECTOR --min-available=N [--dry-run=server|client|none]",
       "description": "Create a pod disruption budget with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -15842,6 +15891,7 @@
       "use": "priorityclass NAME --value=VALUE --global-default=BOOL [--dry-run=server|client|none]",
       "description": "Create a priority class with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -16201,6 +16251,7 @@
       "use": "quota NAME [--hard=key1=value1,key2=value2] [--scopes=Scope1,Scope2] [--dry-run=server|client|none]",
       "description": "Create a quota with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -16567,6 +16618,7 @@
       "use": "role NAME --verb=verb --resource=resource.group/subresource [--resource-name=resourcename] [--dry-run=server|client|none]",
       "description": "Create a role with single rule",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -16942,6 +16994,7 @@
       "use": "rolebinding NAME --clusterrole=NAME|--role=NAME [--user=username] [--group=groupname] [--serviceaccount=namespace:serviceaccountname] [--dry-run=server|client|none]",
       "description": "Create a role binding for a particular role or cluster role",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -17209,6 +17262,7 @@
       "use": "secret (docker-registry | generic | tls)",
       "description": "Create a secret using a specified subcommand",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -17602,6 +17656,7 @@
       "use": "docker-registry NAME --docker-username=user --docker-password=password --docker-email=email [--docker-server=string] [--from-file=[key=]source] [--dry-run=server|client|none]",
       "description": "Create a secret for use with a Docker registry",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -17986,6 +18041,7 @@
       "use": "generic NAME [--type=string] [--from-file=[key=]source] [--from-literal=key1=value1] [--dry-run=server|client|none]",
       "description": "Create a secret from a local file, directory, or literal value",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -18352,6 +18408,7 @@
       "use": "tls NAME --cert=path/to/cert/file --key=path/to/key/file [--dry-run=server|client|none]",
       "description": "Create a TLS secret",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -18621,6 +18678,7 @@
       "use": "service",
       "description": "Create a service using a specified subcommand",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -18978,6 +19036,7 @@
       "use": "clusterip NAME [--tcp=<port>:<targetPort>] [--dry-run=server|client|none]",
       "description": "Create a ClusterIP service",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -19335,6 +19394,7 @@
       "use": "externalname NAME --external-name external.name [--dry-run=server|client|none]",
       "description": "Create an ExternalName service",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -19683,6 +19743,7 @@
       "use": "loadbalancer NAME [--tcp=port:targetPort] [--dry-run=server|client|none]",
       "description": "Create a LoadBalancer service",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -20040,6 +20101,7 @@
       "use": "nodeport NAME [--tcp=port:targetPort] [--dry-run=server|client|none]",
       "description": "Create a NodePort service",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -20381,6 +20443,7 @@
       "use": "serviceaccount NAME [--dry-run=server|client|none]",
       "description": "Create a service account with the specified name",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -20729,6 +20792,7 @@
       "use": "token SERVICE_ACCOUNT_NAME",
       "description": "Request a service account token",
       "effect": "credentials",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -21203,6 +21267,7 @@
       "use": "debug (POD | TYPE[[.VERSION].GROUP]/NAME) [ -- COMMAND [args...] ]",
       "description": "Create debugging sessions for troubleshooting workloads and nodes",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-011",
         "OP-012",
@@ -21632,6 +21697,7 @@
       "use": "delete ([-f FILENAME] | [-k DIRECTORY] | TYPE [(NAME | -l label | --all)])",
       "description": "Delete resources by file names, stdin, resources and names, or by resources and label selector",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -21962,7 +22028,8 @@
       ],
       "use": "describe (-f FILENAME | TYPE [NAME_PREFIX | -l label] | TYPE/NAME)",
       "description": "Show details of a specific resource or group of resources",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "diff",
@@ -22323,6 +22390,7 @@
       "use": "diff -f FILENAME",
       "description": "Diff the live version against a would-be applied version",
       "effect": "execution",
+      "access": "write",
       "compatibilityLimit": "In 0.1.x, run diff and its external helpers outside the CLI. Submit resulting changes through prepare, preview and confirm."
     },
     {
@@ -22684,6 +22752,7 @@
       "use": "drain NODE",
       "description": "Drain node in preparation for maintenance",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-011",
         "OP-014",
@@ -23078,7 +23147,8 @@
       ],
       "use": "edit (RESOURCE/NAME | -f FILENAME)",
       "description": "Edit a resource on the server",
-      "effect": "execution"
+      "effect": "execution",
+      "access": "write"
     },
     {
       "path": "events",
@@ -23429,7 +23499,8 @@
       ],
       "use": "events [(-o|--output=)json|yaml|name|go-template|go-template-file|template|templatefile|jsonpath|jsonpath-as-json|jsonpath-file] [--for TYPE/NAME] [--watch] [--types=Normal,Warning]",
       "description": "List events",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "exec",
@@ -23744,7 +23815,8 @@
       ],
       "use": "exec (POD | TYPE/NAME) [-c CONTAINER] [flags] -- COMMAND [args...]",
       "description": "Execute a command in a container",
-      "effect": "execution"
+      "effect": "execution",
+      "access": "write"
     },
     {
       "path": "explain",
@@ -24032,7 +24104,8 @@
       ],
       "use": "explain TYPE [--recursive=FALSE|TRUE] [--api-version=api-version-group] [-o|--output=plaintext|plaintext-openapiv2]",
       "description": "Get documentation for a resource",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "expose",
@@ -24510,6 +24583,7 @@
       "use": "expose (-f FILENAME | TYPE NAME) [--port=port] [--protocol=TCP|UDP|SCTP] [--target-port=number-or-name] [--name=name] [--external-ip=external-ip-of-service] [--type=type]",
       "description": "Take a replication controller, service, deployment or pod and expose it as a new Kubernetes service",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -24983,7 +25057,8 @@
       ],
       "use": "get [(-o|--output=)json|yaml|name|go-template|go-template-file|template|templatefile|jsonpath|jsonpath-as-json|jsonpath-file|custom-columns|custom-columns-file|wide] (TYPE[.VERSION][.GROUP] [NAME | -l label] | TYPE[.VERSION][.GROUP]/NAME ...) [flags]",
       "description": "Display one or many resources",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "help",
@@ -25244,7 +25319,8 @@
       ],
       "use": "help [command]",
       "description": "Help about any command",
-      "effect": "local"
+      "effect": "local",
+      "access": "read"
     },
     {
       "path": "kustomize",
@@ -25640,7 +25716,8 @@
       ],
       "use": "kustomize DIR",
       "description": "Build a kustomization target from a directory or URL",
-      "effect": "execution"
+      "effect": "execution",
+      "access": "write"
     },
     {
       "path": "label",
@@ -26064,6 +26141,7 @@
       "use": "label [--overwrite] (-f FILENAME | TYPE NAME) KEY_1=VAL_1 ... KEY_N=VAL_N [--resource-version=version]",
       "description": "Update the labels on a resource",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -26474,7 +26552,8 @@
       ],
       "use": "logs [-f] [-p] (POD | TYPE/NAME) [-c CONTAINER]",
       "description": "Print the logs for a container in a pod",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "options",
@@ -26735,7 +26814,8 @@
       ],
       "use": "options",
       "description": "Print the list of flags inherited by all commands",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "patch",
@@ -27132,6 +27212,7 @@
       "use": "patch (-f FILENAME | TYPE NAME) [-p PATCH|--patch-file FILE]",
       "description": "Update fields of a resource",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -27398,7 +27479,8 @@
       ],
       "use": "plugin [flags]",
       "description": "Provides utilities for interacting with plugins",
-      "effect": "execution"
+      "effect": "execution",
+      "access": "write"
     },
     {
       "path": "plugin list",
@@ -27668,7 +27750,8 @@
       ],
       "use": "list",
       "description": "List all visible plugin executables on a user's PATH",
-      "effect": "localRead"
+      "effect": "localRead",
+      "access": "read"
     },
     {
       "path": "port-forward",
@@ -27947,7 +28030,8 @@
       ],
       "use": "port-forward TYPE/NAME [options] [LOCAL_PORT:]REMOTE_PORT [...[LOCAL_PORT_N:]REMOTE_PORT_N]",
       "description": "Forward one or more local ports to a pod",
-      "effect": "connection"
+      "effect": "connection",
+      "access": "write"
     },
     {
       "path": "proxy",
@@ -28325,7 +28409,8 @@
       ],
       "use": "proxy [--port=PORT] [--www=static-dir] [--www-prefix=prefix] [--api-prefix=prefix]",
       "description": "Run a proxy to the Kubernetes API server",
-      "effect": "connection"
+      "effect": "connection",
+      "access": "write"
     },
     {
       "path": "replace",
@@ -28749,6 +28834,7 @@
       "use": "replace -f FILENAME",
       "description": "Replace a resource by file name or stdin",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -29018,6 +29104,7 @@
       "use": "rollout SUBCOMMAND",
       "description": "Manage the rollout of a resource",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -29366,6 +29453,7 @@
       "use": "history (TYPE NAME | TYPE/NAME) [flags]",
       "description": "View rollout history",
       "effect": "read",
+      "access": "read",
       "operations": [
         "OP-002",
         "OP-003",
@@ -29713,6 +29801,7 @@
       "use": "pause RESOURCE",
       "description": "Mark the provided resource as paused",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -30061,6 +30150,7 @@
       "use": "restart RESOURCE",
       "description": "Restart a resource",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -30409,6 +30499,7 @@
       "use": "resume RESOURCE",
       "description": "Resume a paused resource",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -30739,6 +30830,7 @@
       "use": "status (TYPE NAME | TYPE/NAME) [flags]",
       "description": "Show the status of the rollout",
       "effect": "read",
+      "access": "read",
       "operations": [
         "OP-002",
         "OP-003",
@@ -31095,6 +31187,7 @@
       "use": "undo (TYPE NAME | TYPE/NAME) [flags]",
       "description": "Undo a previous rollout",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -31677,6 +31770,7 @@
       "use": "run NAME --image=image [--env=\"key=value\"] [--port=port] [--dry-run=server|client] [--overrides=inline-json] [--command] -- [COMMAND] [args...]",
       "description": "Run a particular image on the cluster",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -32079,6 +32173,7 @@
       "use": "scale [--resource-version=version] [--current-replicas=count] --replicas=COUNT (-f FILENAME | TYPE NAME)",
       "description": "Set a new size for a deployment, replica set, or replication controller",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -32346,6 +32441,7 @@
       "use": "set SUBCOMMAND",
       "description": "Set specific features on objects",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -32793,6 +32889,7 @@
       "use": "env RESOURCE/NAME KEY_1=VAL_1 ... KEY_N=VAL_N",
       "description": "Update environment variables on a pod template",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -33177,6 +33274,7 @@
       "use": "image (-f FILENAME | TYPE NAME) CONTAINER_NAME_1=CONTAINER_IMAGE_1 ... CONTAINER_NAME_N=CONTAINER_IMAGE_N",
       "description": "Update the image of a pod template",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -33588,6 +33686,7 @@
       "use": "resources (-f FILENAME | TYPE NAME)  ([--limits=LIMITS & --requests=REQUESTS]",
       "description": "Update resource requests/limits on objects with pod templates",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -33963,6 +34062,7 @@
       "use": "selector (-f FILENAME | TYPE NAME) EXPRESSIONS [--resource-version=version]",
       "description": "Set the selector on a resource",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -34340,6 +34440,7 @@
       "use": "serviceaccount (-f FILENAME | TYPE NAME) SERVICE_ACCOUNT",
       "description": "Update the service account of a resource",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -34733,6 +34834,7 @@
       "use": "subject (-f FILENAME | TYPE NAME) [--user=username] [--group=groupname] [--serviceaccount=namespace:serviceaccountname] [--dry-run=server|client|none]",
       "description": "Update the user, group, or service account in a role binding or cluster role binding",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -35090,6 +35192,7 @@
       "use": "taint NODE NAME KEY_1=VAL_1:TAINT_EFFECT_1 ... KEY_N=VAL_N:TAINT_EFFECT_N",
       "description": "Update the taints on one or more nodes",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-002",
         "OP-003",
@@ -35356,7 +35459,8 @@
       ],
       "use": "top",
       "description": "Display resource (CPU/memory) usage",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "top node",
@@ -35665,7 +35769,8 @@
       ],
       "use": "node [NAME | -l label]",
       "description": "Display resource (CPU/memory) usage of nodes",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "top pod",
@@ -36001,7 +36106,8 @@
       ],
       "use": "pod [NAME | -l label]",
       "description": "Display resource (CPU/memory) usage of pods",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "uncordon",
@@ -36281,6 +36387,7 @@
       "use": "uncordon NODE",
       "description": "Mark node as schedulable",
       "effect": "clusterWrite",
+      "access": "write",
       "operations": [
         "OP-011",
         "OP-014"
@@ -36563,7 +36670,8 @@
       ],
       "use": "version",
       "description": "Print the client and server version information",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     },
     {
       "path": "wait",
@@ -36941,7 +37049,8 @@
       ],
       "use": "wait ([-f FILENAME] | resource.group/resource.name | resource.group [(-l label | --all)]) [--for=create|--for=delete|--for condition=available|--for=jsonpath='{}'[=value]]",
       "description": "Experimental: Wait for a specific condition on one or many resources",
-      "effect": "read"
+      "effect": "read",
+      "access": "read"
     }
   ]
 }

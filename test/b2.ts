@@ -43,6 +43,7 @@ groups.groups.at(-1).versions.push({ groupVersion: 'synthetic.example/v1beta1', 
 groups.groups.push(apiGroup('networking.k8s.io', 'v1'));
 const requests: string[] = [];
 const identities: string[] = [];
+const impersonations: string[] = [];
 const helperTokens = ['synthetic-helper-first&+/=', 'synthetic-helper-renewed&+/='];
 let variant = '';
 let cancelRequest: (() => void) | undefined;
@@ -71,6 +72,15 @@ const server = createServer({ key: readFileSync(join(directory, 'server.key')), 
   };
   identities.push(request.headers.authorization ?? '');
   if (remoteFixture(request, response)) return;
+  const impersonated = ['impersonate-user', 'impersonate-group', 'impersonate-uid'].map(name => [request.headers[name]].flat().filter(Boolean).map(value => `${name}=${value}`)).flat();
+  impersonations.push(...impersonated);
+  const forbidden = (message: string): void => send({ status: 403, headers: {}, body: { kind: 'Status', apiVersion: 'v1', status: 'Failure', reason: 'Forbidden', message, code: 403 } });
+  if (request.headers['impersonate-user'] === 'denied-user' && path === '/api/v1/namespaces/kube-system/pods') return forbidden('users "denied-user" is forbidden: User "synthetic-identity" cannot impersonate resource "users" in API group "" at the cluster scope');
+  if (path === '/healthz' || path === '/livez/ping') { response.writeHead(200, { 'Content-Type': 'text/plain' }); response.end('ok'); return; }
+  if (path === '/openapi/v2') return json({ swagger: '2.0', info: { title: 'Synthetic', version: 'v1' } });
+  if (path === '/metrics') return forbidden('forbidden: User "synthetic-identity" cannot get path "/metrics"');
+  if (path === '/apis/apps/v1/namespaces/kube-system/deployments/selected/scale') return json({ kind: 'Scale', apiVersion: 'autoscaling/v1', metadata: { name: 'selected', namespace: 'kube-system' }, spec: { replicas: 1 }, status: { replicas: 1 } });
+  if (path === '/api/v1/namespaces/kube-system/pods/resource-008/status') return json({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'resource-008', namespace: 'kube-system' }, status: { phase: 'Running' } });
   if (!['synthetic-selected-token', executionToken, ...helperTokens].some(token => request.headers.authorization === `Bearer ${token}`)) return send({ status: 401, headers: {}, body: { kind: 'Status', apiVersion: 'v1', status: 'Failure', reason: 'Unauthorized', message: 'Unauthorized', code: 401 } });
   if (variant === 'native-prefix' && !requests.at(-1)!.startsWith(nativePrefix + '/') && path.startsWith('/api/v1/namespaces/synthetic-b3/configmaps')) {
     if (request.method !== 'GET') rootDecoy.data.value = 'wrong-cluster-write';
@@ -572,6 +582,61 @@ try {
     override = { path, envelope: envelope as Envelope | 'malformed' | 'timeout' | 'oversize' };
     const result = await run([...args]); assert.equal(result.code, 1, result.stdout); assert.equal((decode(result.stdout) as any).error.code, code);
     const native = await run(['native', '--', ...args]); assert.equal(native.code, 1, native.stdout + native.stderr); assert.match(native.stdout + native.stderr, nativeMeaning);
+  });
+  await check('RBAC-impersonation-passes-to-the-api-server', async () => {
+    impersonations.length = 0;
+    const allowed = await run(['native', '--', 'get', 'pods', '-o', 'name', '--as=synthetic-reader', '--as-group=synthetic-team', '--as-uid=synthetic-uid']);
+    assert.equal(allowed.code, 0, allowed.stdout + allowed.stderr);
+    assert.match(allowed.stdout, /pod\/resource-008/);
+    assert.deepEqual([...new Set(impersonations)].sort(), ['impersonate-group=synthetic-team', 'impersonate-uid=synthetic-uid', 'impersonate-user=synthetic-reader']);
+    const denied = await run(['native', '--', 'get', 'pods', '--as=denied-user']);
+    assert.equal(denied.code, 1, denied.stdout + denied.stderr);
+    assert.match(denied.stdout + denied.stderr, /cannot impersonate resource "users"/);
+    const prepared = await run(['prepare', '--', 'delete', 'pod', 'resource-008', '--as=synthetic-reader']);
+    assert.equal(prepared.code, 2, prepared.stdout);
+    assert.match((decode(prepared.stdout) as any).error.message, /--as is unavailable under the isolated bounded-read policy \(impersonation\)/);
+  });
+  await check('RBAC-subresource-reads', async () => {
+    const scale = await run(['native', '--', 'get', 'deployment', 'selected', '--subresource=scale', '-o', 'json']);
+    assert.equal(scale.code, 0, scale.stdout + scale.stderr);
+    assert.equal(JSON.parse(scale.stdout).kind, 'Scale');
+    assert.ok(requests.some(request => request.startsWith('/apis/apps/v1/namespaces/kube-system/deployments/selected/scale?')), requests.join(' '));
+    const token = await run(['native', '--', 'get', 'serviceaccount', 'default', '--subresource=token']);
+    assert.equal(token.code, 2, token.stdout);
+    assert.match((decode(token.stdout) as any).error.message, /--subresource is unavailable/);
+  });
+  await check('RBAC-raw-get-routes', async () => {
+    for (const [route, expected] of [['/healthz', /^ok/], ['/livez/ping', /^ok/], ['/openapi/v2', /"swagger":"2.0"/], ['/api/v1/namespaces/kube-system/pods/resource-008/status', /"phase":"Running"/]] as const) {
+      const read = await run(['native', '--', 'get', `--raw=${route}`]);
+      assert.equal(read.code, 0, `${route}: ${read.stdout}${read.stderr}`);
+      assert.match(read.stdout, expected);
+    }
+    const forbidden = await run(['native', '--', 'get', '--raw=/metrics']);
+    assert.equal(forbidden.code, 1, forbidden.stdout + forbidden.stderr);
+    assert.match(forbidden.stdout + forbidden.stderr, /cannot get path \\?"\/metrics\\?"|Forbidden/);
+    for (const [route, code] of [
+      ['/api/v1/namespaces/kube-system/secrets/selected/extra', 'CREDENTIAL_OUTPUT_REFUSED'],
+      ['/api/v1/namespaces/kube-system/serviceaccounts/default/token', 'CAPABILITY_UNAVAILABLE'],
+      ['/api/v1/namespaces/kube-system/pods/resource-008/exec?command=id', 'CAPABILITY_UNAVAILABLE'],
+      ['/api/v1/namespaces/kube-system/pods/resource-008/proxy/metrics', 'CAPABILITY_UNAVAILABLE'],
+      ['/api/v1/namespaces/kube-system/pods/resource-008/log?follow=true', 'CAPABILITY_UNAVAILABLE'],
+      ['/api/v1/watch/namespaces/kube-system/pods', 'CAPABILITY_UNAVAILABLE'],
+    ] as const) {
+      const before = requests.length;
+      const refused = await run(['native', '--', 'get', `--raw=${route}`]);
+      assert.equal(refused.code, 1, `${route}: ${refused.stdout}`);
+      assert.ok([code, 'READ_ONLY'].includes((decode(refused.stdout) as any).error.code), `${route}: ${refused.stdout}`);
+      assert.equal(requests.length, before, route);
+    }
+  });
+  await check('effect-access-field', async () => {
+    const metadata = JSON.parse(readFileSync(join(root, 'command-metadata.json'), 'utf8')) as { commands: { path: string; effect: string; access: string }[] };
+    const reads = new Set(['read', 'localRead', 'authorization', 'local']);
+    for (const command of metadata.commands) assert.equal(command.access, reads.has(command.effect) ? 'read' : 'write', command.path);
+    assert.equal(metadata.commands.find(command => command.path === 'create token')!.access, 'write');
+    assert.equal(metadata.commands.find(command => command.path === 'config view')!.access, 'write');
+    const help = await compact('get', '--help');
+    assert.equal(help.access, 'read');
   });
   await check('byte-limit', async () => {
     const path = '/api/v1/namespaces/kube-system/pods';

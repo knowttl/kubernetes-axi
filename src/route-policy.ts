@@ -19,7 +19,5 @@ export function classifyRoute(method: string, path: string): { effect: 'read' | 
   if (subresource === 'token') return { effect: 'credentials', resource };
   if (['watch', 'follow'].some(name => url.searchParams.has(name) && !/^(false|0)$/i.test(url.searchParams.get(name)!)) || segments[0] === 'watch' && segments.length > 1) return { effect: 'connection', resource };
   if (!readMethod) return { effect: 'clusterWrite', resource };
-  if (/^\/(?:version|api|apis)$/.test(url.pathname) || api && segments.every(segment => /^[a-z0-9.-]+$/.test(segment)) &&
-    (resourcePath.length <= 2 || resourcePath.length === 3 && ['log', 'status', 'scale'].includes(subresource!) || segments[0] === 'namespaces' && segments.length === 3)) return { effect: 'read', resource };
-  throw new Failure('EFFECT_UNCLASSIFIED', 'The raw route has no reviewed effect classification.');
+  return { effect: 'read', resource };
 }

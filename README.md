@@ -135,6 +135,8 @@ Generated grammar:
 
 - [command-metadata.json](command-metadata.json) is extracted from the pinned `k8s.io/kubectl@v0.32.2` command tree, with inherited flags, aliases, pflag types and an effect classification.
 - [effect-policy.json](effect-policy.json) classifies every exact command path and flag name.
+  Its `effectAccess` folds the ten command effect classes into `read` or `write`, and each command in `command-metadata.json` and its `--help` carries the result as `access`.
+  Local configuration writes, execution, connections, transfers and credential output count as writes.
 - Run `kubernetes-axi native -- <command> --help` for generated upstream flags.
 - Regenerate with `npm run generate:metadata`, which needs Go and the pinned public module dependencies.
   `npm run check:metadata` verifies freshness offline.
@@ -161,7 +163,10 @@ Generated grammar:
   The token is delivered once and never stored.
 - Exec/attach request timeouts are fixed: omit `--request-timeout` or use exactly `5s` for standalone execution and `0` for hosted sessions, whose separate session deadline remains enforced.
   Conflicting overrides fail before preparation makes API requests.
-- Credential overrides, server overrides, impersonation, TLS bypass and generic proxy listeners are refused.
+- Credential overrides, server overrides, TLS bypass and generic proxy listeners are refused.
+- `--as`, `--as-group` and `--as-uid` are sent to the API server, whose `impersonate` RBAC decides.
+  Preparation, server dry run and confirmation still refuse them because a frozen request does not yet bind an impersonated identity.
+- `--subresource` is available on read commands such as `get`, except `--subresource=token`.
   Unknown flags are rejected before any effect.
 - In 0.1.x, execution of editors, plugins and external render/diff helpers is refused before effects, including when writes are enabled.
   Run those tools outside the CLI, then submit their manifest or patch through preparation, preview and confirmation.
@@ -169,6 +174,7 @@ Generated grammar:
 - Raw routes are classified by API subresource position, including nested proxy routes, legacy proxy/watch routes and query-based watches.
   Namespace and object names such as `token`, `proxy`, `portforward`, `exec`, `attach` and `watch` do not by themselves require special capabilities; ordinary reads and mutations keep their usual policy.
   Raw execution, token issuance and proxy connections cannot bypass their explicit capability boundaries.
+- Every other raw GET is a read and the API server's RBAC decides, including deeper subresources and non-resource routes such as `/openapi/v2`, `/healthz` and `/livez`.
 - Secrets in text output are redacted, including literal, escaped, URI, form and base64 forms.
   Public native Secret reads and explicit raw Secret resource routes are refused; `get secrets` returns metadata only.
 - Runtime digest checks refuse stale generated metadata before credential resolution or API calls.

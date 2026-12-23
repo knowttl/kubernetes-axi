@@ -2,6 +2,18 @@
   "approvedLimits": {
     "diff": "In 0.1.x, run diff and its external helpers outside the CLI. Submit resulting changes through prepare, preview and confirm."
   },
+  "effectAccess": {
+    "read": "read",
+    "localRead": "read",
+    "authorization": "read",
+    "local": "read",
+    "clusterWrite": "write",
+    "localWrite": "write",
+    "execution": "write",
+    "credentials": "write",
+    "transfer": "write",
+    "connection": "write"
+  },
   "flagOverrides": {
     "debug": { "profile": "clusterWrite" },
     "set subject": { "user": "argument" },

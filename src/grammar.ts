@@ -7,7 +7,7 @@ import { classifyRoute } from './route-policy.js';
 
 export interface Flag { name: string; short: string; type: string; default: string; noOpt: string; usage: string; effect: string }
 export const boundedRequestTimeout = '5s';
-export interface Command { path: string; aliases: string[]; flags: Flag[]; use: string; description: string; effect: string; operations?: string[]; compatibilityLimit?: string }
+export interface Command { path: string; aliases: string[]; flags: Flag[]; use: string; description: string; effect: string; access?: 'read' | 'write'; operations?: string[]; compatibilityLimit?: string }
 const bytes = await readFile(new URL('../command-metadata.json', import.meta.url));
 export const metadata = JSON.parse(bytes.toString()) as { version: string; commands: Command[] };
 
@@ -224,7 +224,10 @@ export function parse(args: string[], session = false): Invocation {
       const writeInput = directWrite && ['fileRead', 'clusterWrite'].includes(flag.effect) && !['template', 'rm'].includes(name) || workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
       const boundedExecution = (guarded || command.path === 'debug') && ['stdin', 'tty', 'attach'].includes(name) && (flags.get(name) === 'false' || session && name === 'stdin');
       const raw = name === 'raw' && (command.path === 'get' || (Boolean(workflow) || directWrite) && command.effect === 'clusterWrite');
-      if (!(own.nativeConfig && flag.name === 'context') && !raw && !writeInput && !boundedExecution && !['argument', 'presentation'].includes(flag.effect)) throw new Failure('USAGE', `--${flag.name} is unavailable under the isolated bounded-read policy (${flag.effect}).`, 2);
+      // The API server's impersonate RBAC decides; frozen workflows do not bind an impersonated identity yet.
+      const impersonation = flag.effect === 'impersonation' && !workflow;
+      const subresourceRead = name === 'subresource' && command.access === 'read' && flags.get(name) !== 'token';
+      if (!(own.nativeConfig && flag.name === 'context') && !raw && !writeInput && !boundedExecution && !impersonation && !subresourceRead && !['argument', 'presentation'].includes(flag.effect)) throw new Failure('USAGE', `--${flag.name} is unavailable under the isolated bounded-read policy (${flag.effect}).`, 2);
       if (flag.name === 'output' && /file[=\s]|template-file/.test(flags.get(flag.name)!)) throw new Failure('USAGE', 'File templates require a later local-file capability.', 2);
     }
     if (directWrite) refuseReadOnly();
@@ -277,7 +280,7 @@ export function clientOnly(invocation: Invocation): boolean {
 export function commandHelp(command: Command): object {
   return {
     command: command.path || 'kubernetes-axi', description: command.description,
-    usage: command.use, effect: command.effect,
+    usage: command.use, effect: command.effect, ...(command.access ? { access: command.access } : {}),
     ...(['exec', 'attach', 'debug', 'get', 'logs', 'port-forward'].includes(command.path) ? { capabilityBoundary: executionLimit } : {}),
     ...(command.operations ? { operations: command.operations } : {}),
     ...(command.compatibilityLimit ? { compatibilityLimit: command.compatibilityLimit } : {}),
