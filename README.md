@@ -171,6 +171,7 @@ Generated grammar:
   Partial operations stay failures and keep results for completed requests; prepare a fresh request for the rest.
 - Guarded bulk deletion needs at most 100 frozen objects and the API's `deletecollection` permission.
   `KUBERNETES_AXI_COLLECTION_DELETE=false` refuses it, and also refuses every native delete that does not name exactly one object, such as `--all`, selectors, several names, comma lists, several files, a file with more than one object or a raw collection route.
+  A file counts as one object when it is a JSON object or one plain YAML document with unquoted top-level keys, one `kind` and no `items`. Other YAML layouts are refused.
 - `server-dry-run` is an explicit `dryRun=All` API operation that never issues a confirmation.
 - Token issuance (`create token`) needs a duration of at most one hour and a private inherited pipe passed as `--credential-fd <fd>` to `confirm`.
   `KUBERNETES_AXI_ACQUIRE_CREDENTIAL=false` refuses it.

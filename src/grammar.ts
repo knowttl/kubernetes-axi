@@ -338,11 +338,29 @@ function singleObject(path: string): boolean {
     const value = JSON.parse(text) as unknown;
     return !!value && typeof value === 'object' && !Array.isArray(value) && !('items' in value) && !/List$/.test(String((value as { kind?: unknown }).kind));
   } catch {
-    // A JSON stream holds several objects, and other unreadable JSON cannot be decided.
-    if (/^\s*[{[]/.test(text)) return false;
+    return singleYamlObject(text);
   }
-  const documents = text.split(/^(?:---|\.\.\.)(?:[ \t].*)?$/m).filter(document => document.split('\n').some(line => line.trim() !== '' && !line.trimStart().startsWith('#')));
-  return documents.length === 1 && !/^items[ \t]*:/m.test(documents[0]!) && !/^kind[ \t]*:[ \t]*["']?\w*List["']?[ \t]*$/m.test(documents[0]!);
+}
+
+// Accepts only the plain block layout: one document whose unindented lines are comments, unquoted keys or list
+// entries, with one kind and no items. Anything else, valid YAML included, is not provably one object.
+function singleYamlObject(text: string): boolean {
+  if (/\r(?!\n)|[\u0085\u2028\u2029]/.test(text)) return false;
+  const kinds: string[] = [];
+  let started = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^[ \t]*(?:#.*)?$/.test(line)) continue;
+    if (/^---[ \t]*(?:#.*)?$/.test(line) && !started) continue;
+    const key = /^([A-Za-z]\w*):(?:[ \t]+(.*))?$/.exec(line);
+    if (key === null) {
+      if (started && /^(?:[ \t]|-(?:[ \t]|$))/.test(line)) continue;
+      return false;
+    }
+    started = true;
+    if (key[1] === 'items') return false;
+    if (key[1] === 'kind') kinds.push(/^(["']?)([A-Za-z]\w*)\1[ \t]*(?:#.*)?$/.exec(key[2] ?? '')?.[2] ?? 'List');
+  }
+  return kinds.length === 1 && !kinds[0]!.endsWith('List');
 }
 
 export function refuseReadOnly(): void {

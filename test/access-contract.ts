@@ -185,8 +185,15 @@ test('an explicit off on collection deletion refuses every native collection del
   const file = (name: string, text: string): string => { writeFileSync(join(directory, name), text); return join(directory, name); };
   const single = file('single.yaml', '# one object\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\n');
   const singleJson = file('single.json', '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"one"}}');
+  const singleYaml = file('single-crlf.yaml', '---  # start\r\napiVersion: v1\r\nkind: "RoleBinding" # one\r\nmetadata: { name: one }\r\nsubjects:\r\n- kind: List\r\n  items: none\r\ndata:\r\n  text: |\r\n    ---\r\n    items:\r\n');
   const several = [file('two.yaml', 'kind: ConfigMap\nmetadata:\n  name: one\n---\nkind: ConfigMap\nmetadata:\n  name: two\n'), file('list.yaml', 'apiVersion: v1\nkind: List\nitems: []\n'),
-    file('list.json', '{"kind":"ConfigMapList","items":[]}'), file('stream.json', '{"kind":"ConfigMap"}\n{"kind":"ConfigMap"}'), file('array.json', '[]'), directory, join(directory, 'missing.yaml')];
+    file('list.json', '{"kind":"ConfigMapList","items":[]}'), file('stream.json', '{"kind":"ConfigMap"}\n{"kind":"ConfigMap"}'), file('array.json', '[]'), directory, join(directory, 'missing.yaml'),
+    ...[
+      '# comment\n{"kind":"ConfigMapList","items":[]}', '---\n{"kind":"List","items":[]}', '--- {"kind":"List","items":[]}', '---\n[{"kind":"ConfigMap"}]', '"kind": "ConfigMapList"\n"items":\n  - kind: ConfigMap\n',
+      'kind: ConfigMapList # comment\n"items":\n  - kind: ConfigMap\n', "'kind': ConfigMap\n", '  kind: List\n  items:\n    - kind: ConfigMap\n', 'kind: ConfigMap\n"it\\x65ms":\n  - kind: ConfigMap\n', 'kind: ConfigMap\n? items\n: - kind: ConfigMap\n',
+      'kind: ConfigMap\n<<: *list\n', 'kind: ConfigMap\nitems : []\n', 'kind: !!str List\n', 'kind: "Li\\x73t"\n', 'kind:\n  List\n', 'kind: ConfigMap\nkind: List\n', 'metadata:\n  name: one\n', 'kind: ConfigMap # a\ritems: []\n', 'kind: ConfigMap # a\u2028items: []\n',
+      'kind: ConfigMap\n...\nkind: ConfigMap\n', 'kind: ConfigMap\n---\nkind: ConfigMap\n', '- kind: ConfigMap\n', '%YAML 1.1\n---\nkind: ConfigMap\n', '',
+    ].map((text, index) => file(`doubt-${index}.yaml`, text))];
   const deletes = (route: string): string[] => ['native', '--', 'delete', `--raw=${route}`];
   const collections = [
     ['delete', 'configmaps', '--all'], ['delete', 'configmaps', '-l', 'app=x'], ['delete', 'configmaps', '--selector=app=x'], ['delete', 'configmaps', '--field-selector=metadata.name=x'],
@@ -198,7 +205,7 @@ test('an explicit off on collection deletion refuses every native collection del
   // Each route trick reaches the configmaps collection once the server normalizes it. Both forms are refused.
   const tricks = ['/api/v1/namespaces/n/ConfigMaps', '/API/v1/namespaces/n/configmaps', '/api/v1/namespaces/n/%63onfigmaps', '/api/v1/namespaces/n/configmaps/one/%2e%2e', '/api/v1/namespaces/n/configmaps/one/..',
     '/api/v1/namespaces/n/configmaps/./', '/api/v1/namespaces/n//configmaps', '/api/v1/namespaces/n/configmaps/', '/api/v1/namespaces/n/configmaps?', '/api/v1/namespaces/n/configmaps#one', '/api/v1/namespaces/n/configmaps/one%2F..'];
-  const named = [['native', '--', 'delete', 'configmap', 'one'], ['native', '--', 'delete', 'configmap/one'], ['native', '--', 'delete', '-f', single], ['native', '--', 'delete', '-f', singleJson],
+  const named = [['native', '--', 'delete', 'configmap', 'one'], ['native', '--', 'delete', 'configmap/one'], ['native', '--', 'delete', '-f', single], ['native', '--', 'delete', '-f', singleJson], ['native', '--', 'delete', '-f', singleYaml],
     deletes('/api/v1/namespaces/n/configmaps/one'), deletes('/api/v1/namespaces/n'), ['native', '--', 'delete', 'configmaps', 'one', '--all=false']];
   for (const hostedRun of [false, true]) {
     process.env.KUBERNETES_AXI_HOSTED = hostedRun ? '1' : '';
