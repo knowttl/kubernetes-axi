@@ -9,9 +9,9 @@ import { fstatSync, writeFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { configPath } from './credentials.js';
 import { Failure } from './errors.js';
-import { requireWrites, boundedRequestTimeout } from './grammar.js';
+import { bulkDeletion, requireWrites, requireSwitch, boundedRequestTimeout, hosted } from './grammar.js';
 import type { Invocation } from './grammar.js';
-import type { Redactor } from './redaction.js';
+import { clip, Redactor } from './redaction.js';
 import { privateDirectory, readPrivate, writePrivate } from './private-files.js';
 import { remoteSession } from './remote-session.js';
 import { classifyRoute } from './route-policy.js';
@@ -20,13 +20,13 @@ import { executionLimit } from './metadata-pin.js';
 const execute = promisify(execFile);
 interface Metadata { name?: string; namespace?: string; uid?: string; resourceVersion?: string; continue?: string }
 interface Document { apiVersion?: string; kind?: string; metadata?: Metadata; items?: Document[]; [field: string]: unknown }
-interface Reply { status: number; body: Document }
+interface Reply { status: number; body: Document; text?: string }
 interface Snapshot { path: string; objects: { name: string; namespace: string; uid: string; version: string }[]; absent: boolean; collection: boolean }
 interface Change { operation: string; method: string; path: string; target: string; contentType: string; body: unknown; wire: string; inputBase64: string }
 interface Execution { argv: string[]; target: string; route: string; query: string; stdinSha256?: string; terminal?: boolean }
 interface Plan { version: 1; key: string; binding: string; command: string; namespace: string; nativeContext?: string; awaitDeletion: boolean; snapshots: Snapshot[]; changes: Change[]; display: object; execution?: Execution }
 interface Saved { plan: Plan; digest: string; state: 'prepared' | 'running' | 'complete' | 'failed'; results: Result[]; exitCode?: number }
-interface Result { operation: string; method: string; path: string; outcome: string; upstreamStatus?: number; observed?: Snapshot['objects'] }
+interface Result { operation: string; method: string; path: string; outcome: string; upstreamStatus?: number; changed?: false; reason?: string; observed?: Snapshot['objects'] }
 interface Config {
   'current-context'?: string;
   clusters: { cluster: { server: string; 'certificate-authority-data': string; 'tls-server-name'?: string } }[];
@@ -73,6 +73,53 @@ export async function preview(invocation: Invocation): Promise<object> {
   const { saved } = await savedRequest(invocation);
   return { request: saved.plan.key, digest: saved.digest, state: saved.state, ...saved.plan.display,
     help: [`${prefix(invocation)} confirm ${saved.plan.key} --digest ${saved.digest}${saved.plan.nativeContext === undefined ? '' : ` --context '${saved.plan.nativeContext.replaceAll("'", "'\\''")}'`}`] };
+}
+
+function refusalReason(reply: Reply, redactor: Redactor, change: Change): { reason?: string } {
+  // Main never printed this text, so a hosted run without the switch leaves it out.
+  if (hosted() && !redactor.show || typeof reply.body.message !== 'string') return {};
+  // Values the caller sent are hidden with the own credential in one pass, in every form a registered secret has, so they never raise the notice.
+  const values = [...new Set(callerSecrets(change.body, /\/secrets(?:\/|\?|$)/.test(change.path)))];
+  const caller = redactor.extended(4);
+  caller.register(...values.filter(value => value.length >= 4));
+  const short = values.filter(value => value.length < 4).sort((a, b) => b.length - a.length).map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  let message = caller.text(reply.body.message);
+  if (short.length) message = message.replace(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${short.join('|')})(?![\\p{L}\\p{N}_])`, 'gu'), '[REDACTED]');
+  return { reason: clip(redactor.text(message), 300) };
+}
+
+const secretFields = ['data', 'binaryData', 'stringData'];
+
+/** The Secret values a caller sends, so a refusal that echoes them hides them whatever the secrets switch says. */
+function callerSecrets(value: unknown, secretRoute: boolean): string[] {
+  const found: string[] = [];
+  const add = (item: unknown, encoded: boolean): void => {
+    if (typeof item !== 'string' || item === '') return;
+    found.push(item);
+    // Secret data is base64, and a refusal may quote its decoded text.
+    if (encoded && item.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(item)) found.push(Buffer.from(item, 'base64').toString());
+  };
+  const walk = (item: unknown, secret: boolean): void => {
+    if (Array.isArray(item)) { item.forEach(entry => walk(entry, secret)); return; }
+    if (!item || typeof item !== 'object') return;
+    const body = item as Record<string, unknown>;
+    // A JSON Patch operation places its value at its pointer.
+    if (typeof body.op === 'string' && typeof body.path === 'string') {
+      walk(body.path.split('/').slice(1).reduceRight<unknown>((inner, part) => ({ [part.replaceAll('~1', '/').replaceAll('~0', '~')]: inner }), body.value), secret);
+    }
+    if (secret || body.kind === 'Secret') for (const field of secretFields) {
+      const entries = body[field];
+      if (entries && typeof entries === 'object') for (const entry of Object.values(entries)) add(entry, field !== 'stringData');
+    }
+    const applied = (body.metadata as { annotations?: Record<string, unknown> } | undefined)?.annotations?.['kubectl.kubernetes.io/last-applied-configuration'];
+    if (typeof applied === 'string') {
+      add(applied, false);
+      try { walk(JSON.parse(applied), secret); } catch { /* The annotation is hidden as a whole. */ }
+    }
+    for (const [key, entry] of Object.entries(body)) if (!secretFields.includes(key)) walk(entry, false);
+  };
+  walk(value, secretRoute);
+  return found.filter(item => item !== '');
 }
 
 function publicBody(value: unknown, secret = false): unknown {
@@ -125,6 +172,8 @@ export async function mutationSession(configFile: string, invocation: Invocation
   let bytes = 0;
   const deadline = Date.now() + 15_000;
   let credentialIssuance = invocation.command.path === 'create token';
+  // The one recorded fact that decides whether a failed change may have reached the API server.
+  let handed = false;
   const upstream = async (method: string, path: string, body?: unknown, contentType = 'application/json', wire?: string, impersonation: Record<string, string[]> = {}): Promise<Reply> => {
     if (++count > 256 || Date.now() >= deadline) throw new Failure('UPSTREAM_TIMEOUT', 'The bounded operation exhausted its request or time budget.');
     if (!/^\/(?:api(?:\/|\?|$)|apis(?:\/|\?|$)|version(?:\?|$)|openapi\/)/.test(path) || path.includes('..') || /\/\/|%2f|%2e/i.test(path)) throw new Failure('USAGE', 'Only discovered Kubernetes API routes are supported.', 2);
@@ -156,15 +205,21 @@ export async function mutationSession(configFile: string, invocation: Invocation
         });
         response.on('error', reject);
         response.on('end', () => {
+          const text = Buffer.concat(chunks).toString();
           try {
-            const body: unknown = JSON.parse(Buffer.concat(chunks).toString());
+            const body: unknown = JSON.parse(text);
             if (!validDocument(body)) throw new Error('invalid');
             resolve({ status: response.statusCode ?? 502, body });
-          } catch { reject(new Failure('UPSTREAM_INVALID', 'The API returned an invalid JSON envelope.')); }
+          } catch {
+            // A proxy may refuse in plain text or HTML. That answer is a failure with a reconciled result, never a proven refusal.
+            if (response.statusCode === 401 || response.statusCode === 403) resolve({ status: response.statusCode, body: {}, text });
+            else reject(new Failure('UPSTREAM_INVALID', 'The API returned an invalid JSON envelope.'));
+          }
         });
       });
       call.on('error', reject);
       call.setTimeout(Math.min(5000, Math.max(1, deadline - Date.now())), () => call.destroy(new Failure('UPSTREAM_TIMEOUT', 'The bounded request timed out.')));
+      handed = true;
       call.end(payload);
     });
   };
@@ -174,11 +229,11 @@ export async function mutationSession(configFile: string, invocation: Invocation
     const { saved, directory, signingKey } = await savedRequest(invocation);
     if (saved.plan.execution) transport.refuseSession();
     credentialIssuance = saved.plan.changes.some(change => change.operation === 'OP-030');
-    if ((saved.plan.changes.some(change => change.operation === 'OP-016') || saved.plan.changes.filter(change => change.method === 'DELETE').length > 1) && !/^(true|1)$/i.test(process.env.KUBERNETES_AXI_COLLECTION_DELETE ?? '')) throw new Failure('CAPABILITY_UNAVAILABLE', 'Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.');
+    if (saved.plan.changes.some(change => change.operation === 'OP-016') || saved.plan.changes.filter(change => change.method === 'DELETE').length > 1) bulkDeletion();
     const binding = mac(signingKey, identityBinding);
     if (!equalDigest(saved.digest, workflow.digest) || !equalDigest(saved.plan.binding, binding)) throw new Failure('PREVIEW_MISMATCH', 'Select the original cluster and identity and supply the exact preview digest.');
     if (saved.plan.changes.some(change => change.operation === 'OP-030')) {
-      if (!/^(true|1)$/i.test(process.env.KUBERNETES_AXI_ACQUIRE_CREDENTIAL ?? '')) throw new Failure('CAPABILITY_UNAVAILABLE', 'Token issuance requires KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true.');
+      requireSwitch('KUBERNETES_AXI_ACQUIRE_CREDENTIAL', 'Token issuance requires KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true.', 'Token issuance');
       const fd = invocation.credentialFd;
       if (fd === undefined) throw new Failure('PRIVATE_DELIVERY_REQUIRED', 'Supply --credential-fd <inherited-private-pipe> on confirmation.');
       try {
@@ -194,7 +249,7 @@ export async function mutationSession(configFile: string, invocation: Invocation
     const report = (): object => ({ request: saved.plan.key, state: saved.state, complete: saved.state === 'complete', results: saved.results, ...(replayed ? { replayed: true } : {}), ...(saved.exitCode === undefined ? {} : { exitCode: saved.exitCode }) });
     const persist = async (): Promise<void> => {
       await writePrivate(join(directory, 'request.json'), JSON.stringify(saved));
-      await writePrivate(join(directory, 'outcome.json'), JSON.stringify(redactor.value(report())));
+      await writePrivate(join(directory, 'outcome.json'), JSON.stringify(redactor.value(report(), true)));
     };
     const reconcile = async (change: Change): Promise<Snapshot['objects']> => snapshot(change.target, await upstream('GET', change.target)).objects;
     if (saved.state === 'complete') return { config, finish: async () => report(), close: async () => {} };
@@ -228,12 +283,22 @@ export async function mutationSession(configFile: string, invocation: Invocation
       } };
     }
     let pending = false;
-    for (const change of saved.plan.changes) {
+    for (const [index, change] of saved.plan.changes.entries()) {
       const result: Result = { operation: change.operation, method: change.method, path: change.path, outcome: 'uncertain' };
       saved.results.push(result);
       await persist();
+      handed = false;
       try {
         const reply = await upstream(change.method, change.path, change.body, change.contentType, change.wire);
+        // A later refusal cannot prove the whole command changed nothing.
+        // Only the API server's own Status answer proves the refusal; a proxy page keeps the check-the-result path.
+        if ((reply.status === 401 || reply.status === 403) && index === 0 && reply.body.kind === 'Status' && reply.body.status === 'Failure' && reply.body.code === reply.status) {
+          Object.assign(result, { outcome: 'refused', upstreamStatus: reply.status, changed: false, ...refusalReason(reply, redactor, change) });
+          saved.state = 'failed';
+          await persist();
+          process.exitCode = 1;
+          return { config, finish: async () => report(), close: async () => {} };
+        }
         if (change.operation === 'OP-030') {
           const status = reply.body.status as { token?: unknown; expirationTimestamp?: unknown } | undefined;
           const token = status?.token;
@@ -248,13 +313,22 @@ export async function mutationSession(configFile: string, invocation: Invocation
           return { config, finish: async () => report(), close: async () => {} };
         }
         result.upstreamStatus = reply.status;
-        result.outcome = reply.status < 300 ? 'committed' : 'failed';
+        result.outcome = reply.status < 300 ? 'committed' : reply.status >= 500 ? 'uncertain' : 'failed';
         if (result.outcome === 'committed' && change.method !== 'DELETE' && !change.path.split('?')[0]!.endsWith('/eviction')) {
           const named = change.target.replace(/\/(?:scale|approval|ephemeralcontainers)$/, '').split('/').at(-1);
           const metadata = reply.body.metadata;
           if (!metadata || metadata.name !== named || !metadata.uid || !metadata.resourceVersion) result.outcome = 'uncertain';
         }
-      } catch { result.outcome = 'uncertain'; }
+      } catch (error) {
+        if (!handed) {
+          Object.assign(result, { outcome: 'not_sent', changed: false, reason: error instanceof Failure ? error.message : 'The request failed before it was sent.' });
+          saved.state = 'failed';
+          await persist();
+          process.exitCode = 1;
+          return { config, finish: async () => report(), close: async () => {} };
+        }
+        result.outcome = 'uncertain';
+      }
       if (result.outcome !== 'committed') {
         saved.state = 'failed';
         try { result.observed = await reconcile(change); }
@@ -413,7 +487,7 @@ export async function mutationSession(configFile: string, invocation: Invocation
           if (changes.length >= 100) throw new Failure('SELECTION_LIMIT', 'Narrow the operation to at most 100 mutations.');
           const bulk = invocation.command.path === 'delete' && (invocation.flags.get('all') === 'true' || invocation.flags.has('selector') || invocation.flags.has('field-selector') || invocation.positionals.length > 2 || invocation.positionals.some(value => value.includes(',')));
           if (bulk) {
-            if (!/^(true|1)$/i.test(process.env.KUBERNETES_AXI_COLLECTION_DELETE ?? '')) throw new Failure('CAPABILITY_UNAVAILABLE', 'Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.');
+            bulkDeletion();
             const collection = new URL(target.slice(0, target.lastIndexOf('/')), 'http://local');
             collection.searchParams.set('fieldSelector', `metadata.name=${object!.name}`);
             path = collection.pathname + collection.search;
@@ -455,12 +529,12 @@ export async function mutationSession(configFile: string, invocation: Invocation
         throw new Failure('UPSTREAM_FAILED', 'The command failed; no prepared request was issued. Check its arguments, targets and permissions.');
       }
       if (workflow?.kind !== 'prepare') return { dryRun: 'server', operations: changes.map(change => ({ operation: 'OP-027', method: change.method, path: change.path })), persisted: false };
-      if (changes.filter(change => change.method === 'DELETE').length > 1 && !/^(true|1)$/i.test(process.env.KUBERNETES_AXI_COLLECTION_DELETE ?? '')) throw new Failure('CAPABILITY_UNAVAILABLE', 'Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.');
+      if (changes.filter(change => change.method === 'DELETE').length > 1) bulkDeletion();
       const key = randomUUID();
       const directory = join(root(invocation.config), key);
       await privateDirectory(directory);
       const signingKey = randomBytes(32).toString('hex');
-      const display = redactor.value({ command: invocation.command.path, namespace, selected: [...snapshots.values()], changes: changes.map(change => ({ operation: change.operation, method: change.method, path: change.path, change: publicBody(change.body, /\/secrets(?:\/|\?|$)/.test(change.path)) })), ...(execution ? { execution } : {}) }) as object;
+      const display = redactor.value({ command: invocation.command.path, namespace, selected: [...snapshots.values()], changes: changes.map(change => ({ operation: change.operation, method: change.method, path: change.path, change: publicBody(change.body, /\/secrets(?:\/|\?|$)/.test(change.path)) })), ...(execution ? { execution } : {}) }, true) as object;
       const plan: Plan = { version: 1, key, binding: mac(signingKey, identityBinding), namespace, command: invocation.command.path,
         ...(invocation.nativeConfig && config['current-context'] !== undefined ? { nativeContext: config['current-context'] } : {}),
         awaitDeletion: invocation.command.path === 'drain' || invocation.command.path === 'delete' && invocation.flags.get('wait') !== 'false', snapshots: [...snapshots.values()], changes, display, ...(execution ? { execution } : {}) };

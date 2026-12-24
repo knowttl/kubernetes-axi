@@ -1,7 +1,9 @@
 # kubernetes-axi
 
 Agent-facing Kubernetes CLI that runs a pinned kubectl with an isolated identity.
-The `native --` passthrough sends writes as freely as reads, and the guarded prepare and confirm writes are disabled by default.
+Reads and writes are allowed with no setting, and the API server's RBAC decides what the selected identity can do.
+The `native --` passthrough sends writes as freely as reads, and guarded writes go through prepare, preview and confirm.
+`KUBERNETES_AXI_READ_ONLY=true` refuses every write.
 
 [Why](#why-this-exists) | [Quickstart](#quickstart) | [Use with your agent](#use-with-your-agent) | [Commands](#commands) | [Safety](#safety) | [Configuration](#configuration) | [Output](#output-and-exit-codes) | [Limitations](#limitations) | [Development](#development) | [Security](#security) | [License](#license)
 
@@ -114,7 +116,7 @@ kubernetes-axi --profile <name> native -- create --raw=/api/v1/namespaces/<names
   For raw collection deletion, put `labelSelector` or `fieldSelector` in the route query to limit the targets.
   Named DELETEs ignore those query selectors.
   Pass deletion options such as `gracePeriodSeconds` and `propagationPolicy` in the DeleteOptions body.
-- The [read-only setting](#configuration) can disable passthrough writes.
+- The [read-only setting](#configuration) refuses passthrough writes.
 - Hosted byte sessions keep the guarded workflow for mutations.
 
 Guarded cluster writes and operations:
@@ -129,6 +131,7 @@ kubernetes-axi --profile <name> server-dry-run -- <mutation>
 - Supported mutations: create, replace, client and server apply, merge, strategic and JSON patch, delete, rollout changes, scale, autoscale, node cordon, uncordon, taint and drain, certificate approval and denial, labels, annotations, `set`, `run`, `expose` and disruption budgets.
 - Resource names must be explicit; generated names cannot be bound to a stable preview.
 - Non-interactive `exec` and `attach` and `debug --attach=false` use the same workflow.
+- Guarded writes are allowed with no setting, and `KUBERNETES_AXI_READ_ONLY=true` refuses them.
 - Authorization and identity reviews use their own non-persistent POST APIs and work in read-only mode.
 
 Generated grammar:
@@ -151,15 +154,27 @@ Generated grammar:
   Managed identity binding hashes the resolved credentials, original cluster origin, CA trust, authentication type and default profile namespace; SecretRef file paths and environment variable names do not affect it.
   This binding change invalidates managed requests prepared by earlier versions; prepare and preview those requests again before confirming.
   Native preparations remain compatible.
-  Secret payloads, last-applied configuration and configured credential values are redacted from the public preview.
+  Secret payloads, last-applied configuration and configured credential values are redacted from the public preview, also when `showSecrets` is on.
   The private saved request under `requests/<request-key>` beside the config file retains the original payloads, including Secret data, so protect that directory.
 - `confirm` needs the exact digest and original identity, rechecks every target, uses UID and resourceVersion preconditions and claims the request atomically.
   A repeated confirmation never replays a mutation.
 - Conflicts and transport failures return a failure with the method, route, upstream status where available and a reconciliation read of the target.
+  A definite 401 or 403 to the first change, answered with the API server's own `Status` object with status `Failure` and the same code, is reported as `refused` with `changed: false` and its redacted message.
+  A plain-text reply, a proxy page or any other body is not claimed as a refusal and stays a failure to check.
+  A refusal after an earlier change, or a lost reply, stays a failure or `uncertain`.
+  A 5xx reply to a change is `uncertain`, because the change may have been applied.
+  A hosted run leaves the refusal reason out unless Secret data is shown, since earlier releases never printed it.
+  Secret `data`, `binaryData` and `stringData` values the caller sends are hidden in that refusal in every form the selected credential is hidden in, also inside a longer word, whatever the switch says.
+  They come from Secret bodies, merge and JSON patches to Secret routes and the last-applied annotation, and the decoded text of `data` is hidden too.
+  A value shorter than four characters is hidden only as a whole word, and a caller's value never raises the Secret notice.
+  A change that fails before its request is handed to the network is journaled and reported as `not_sent` with `changed: false`.
   Partial operations stay failures and keep results for completed requests; prepare a fresh request for the rest.
-- Guarded bulk deletion also needs `KUBERNETES_AXI_COLLECTION_DELETE=true`, at most 100 frozen objects and the API's `deletecollection` permission.
+- Guarded bulk deletion needs at most 100 frozen objects and the API's `deletecollection` permission.
+  `KUBERNETES_AXI_COLLECTION_DELETE=false` refuses it, and also refuses every native delete that does not name exactly one object, such as `--all`, selectors, several names, comma lists, several files, a file with more than one object or a raw collection route.
+  A file counts as one object when it is a JSON object or one plain YAML document with unquoted top-level keys, one `kind` and no `items`. Other YAML layouts are refused.
 - `server-dry-run` is an explicit `dryRun=All` API operation that never issues a confirmation.
-- Token issuance (`create token`) additionally needs `KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true`, a duration of at most one hour and a private inherited pipe passed as `--credential-fd <fd>` to `confirm`.
+- Token issuance (`create token`) needs a duration of at most one hour and a private inherited pipe passed as `--credential-fd <fd>` to `confirm`.
+  `KUBERNETES_AXI_ACQUIRE_CREDENTIAL=false` refuses it.
   The token is delivered once and never stored.
 - Exec/attach request timeouts are fixed: omit `--request-timeout` or use exactly `5s` for standalone execution and `0` for hosted sessions, whose separate session deadline remains enforced.
   Conflicting overrides fail before preparation makes API requests.
@@ -187,8 +202,13 @@ Generated grammar:
   Every segment after the object name is checked for `proxy`, `portforward`, `exec`, `attach` and `token`, and every value of every `watch` or `follow` query parameter counts, in any letter case.
   Other routes are refused, such as `/logs`, `/debug/pprof`, a prefix before `/api`, upper-case resource or subresource segments, a trailing slash, white space or control characters, and `;` in the path.
   Raw writes use the same resource shapes.
-- Secrets in text output are redacted, including literal, escaped, URI, form and base64 forms.
-  Public native Secret reads and explicit raw Secret resource routes are refused; `get secrets` returns metadata only.
+- The selected credential is always redacted from output, including literal, escaped, URI, form, base64 and base64url forms at every byte alignment, with percent escapes matched in any letter case.
+- Secret data stays hidden by default.
+  Native `get`, `describe` and `apply view-last-applied` of Secrets and raw Secret resource routes are refused before any request, and the refusal names the setting that allows them.
+  Credential-named fields and storage keys in other output become `[REDACTED]`, including a YAML block scalar under such a field, and the output says once that they were hidden and which setting shows them.
+  Set `showSecrets: true` on the profile or `KUBERNETES_AXI_SHOW_SECRETS=1` to read them, and the API server's RBAC then decides.
+  Private key blocks and JWTs stay hidden with the setting on.
+  Compact `get secrets` returns metadata only.
 - Runtime digest checks refuse stale generated metadata before credential resolution or API calls.
 
 ### Bounded execution and the 0.1.x capability boundary
@@ -197,7 +217,7 @@ Non-interactive `exec` and `attach` use the prepare, preview and confirm workflo
 Preparation freezes the named pod, container and exact command argument sequence without opening a stream.
 Confirmation checks the selected identity, cluster and pod snapshot before invoking pinned kubectl.
 The private gateway supports WebSocket GET and kubectl's SPDY fallback, preserves separate stdout/stderr, and returns the remote exit code.
-Both operations require `KUBERNETES_AXI_READ_ONLY=false`.
+`KUBERNETES_AXI_READ_ONLY=true` refuses both operations.
 
 In 0.1.x, managed interactive `exec`, `attach` and debugging are refused before effects, even in a real terminal.
 Standalone watches, followed logs and port forwarding are also refused before effects.
@@ -271,6 +291,8 @@ artium-axi kubernetes-axi tunnel <session-id> --port 8080 --port 9090
 Profiles follow [axi-credential.schema.json](axi-credential.schema.json) and take tokens and private keys only as SecretRefs, never in argv or inline.
 There is no persistent login or token store.
 Each invocation creates a private kubeconfig and discovery cache below `TMPDIR` and removes them afterwards.
+A profile may set `"showSecrets": true` to read Secret data the cluster returns, and RBAC then decides.
+It is a profile field or `KUBERNETES_AXI_SHOW_SECRETS`, never a command line flag.
 
 ```json
 {
@@ -305,9 +327,11 @@ Environment variables:
 | `KUBERNETES_AXI_ORIGIN`, `KUBERNETES_AXI_AUTH`, `KUBERNETES_AXI_CERTIFICATE_AUTHORITY`, `KUBERNETES_AXI_TOKEN` | Token environment profile. |
 | `KUBERNETES_AXI_CLIENT_CERTIFICATE`, `KUBERNETES_AXI_PRIVATE_KEY` | Certificate profile, used instead of the token. |
 | `KUBERNETES_AXI_NAMESPACE` | Optional default namespace. |
-| `KUBERNETES_AXI_READ_ONLY` | `true` or `1` refuses native passthrough writes. `false`, `0` or unset allows them. `prepare`, `confirm` and `server-dry-run` require explicit `false` or `0`. Values are case-insensitive and other values are rejected. See [Native identity](#native-identity) for local configuration edits. |
-| `KUBERNETES_AXI_COLLECTION_DELETE` | `true` allows guarded bulk deletion. |
-| `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` | `true` allows token issuance. |
+| `KUBERNETES_AXI_READ_ONLY` | `true` or `1` refuses every write, native and guarded. `false`, `0`, empty or unset allows them. Values are case-insensitive and other values are rejected. See [Native identity](#native-identity) for local configuration edits. |
+| `KUBERNETES_AXI_COLLECTION_DELETE` | Unset, empty, `true` or `1` allows bulk deletion. `false` or `0` refuses guarded bulk deletion and every native delete that does not name exactly one object, before any request. |
+| `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` | Unset, empty, `true` or `1` allows token issuance. `false` or `0` refuses it. |
+| `KUBERNETES_AXI_SHOW_SECRETS` | `true` or `1` shows Secret data and credential-named fields the cluster returns, and RBAC decides. `false` or `0` hides them even when the profile sets `showSecrets`. Unset uses the profile's `showSecrets`, which defaults to `false`. |
+| `KUBERNETES_AXI_HOSTED` | Set by a host such as Artium. With it, an unset `KUBERNETES_AXI_READ_ONLY` refuses guarded writes, an unset `KUBERNETES_AXI_COLLECTION_DELETE` or `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` refuses its operation, refusals keep their earlier text and no Secret notice is printed. Hosted sessions and the host transport set it implicitly. |
 
 A partial environment profile fails rather than borrowing fields from the file.
 With no environment fields or selection, the file's `defaultProfile` is used, or its sole profile.
@@ -379,7 +403,8 @@ These refusals never fall back to a direct cluster connection.
 The explicit `native --` route and confirmed exec/attach return upstream output and exit status even when the outer CLI receives `--json`.
 Credential redaction remains in place for every presentation.
 Compact Event, ConfigMap, Secret and custom-resource rows retain identity metadata (`name`, optional `namespace`, and `kind`).
-Use explicit native reads for richer non-secret resource output; public native Secret output remains refused.
+Use explicit native reads for richer resource output.
+Native Secret output needs `showSecrets`, as described in [Safety](#safety).
 Text envelopes retain conservative `complete: false`; the bound describes the request and byte limits rather than full coverage of related resources.
 Public previews retain zero and null field values alongside the frozen mutation payload so zero-valued intent remains visible.
 
@@ -391,7 +416,7 @@ Native diagnostics preserve repeated discovery output and the upstream exit stat
 Endpoint and identity information can remain in explicitly requested native output.
 Existing refusal codes and exit statuses remain compatible: watch/follow requests use usage refusals, while standalone port forwarding uses the historical `LOCAL_TERMINAL_REQUIRED` capability refusal even in a real terminal.
 Interactive execution and local program execution remain refused before effects.
-In the guarded workflow, explicit multiple-name deletion and selector-based collection deletion require `KUBERNETES_AXI_COLLECTION_DELETE=true` and confirmation of the frozen targets.
+In the guarded workflow, explicit multiple-name deletion and selector-based collection deletion require confirmation of the frozen targets, and `KUBERNETES_AXI_COLLECTION_DELETE=false` refuses them.
 
 ## Limitations
 
