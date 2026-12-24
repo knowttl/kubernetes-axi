@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/knowttl/kubernetes-axi/compare/kubernetes-axi-v0.2.0...kubernetes-axi-v0.2.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* keep the 0.1 rules in hosted runs ([#87](https://github.com/knowttl/kubernetes-axi/issues/87)) ([9523cab](https://github.com/knowttl/kubernetes-axi/commit/9523cab2b6ec1855ab8a35a0ef6407201eb9c3ec))
+
 ## [0.2.0](https://github.com/knowttl/kubernetes-axi/compare/kubernetes-axi-v0.1.7...kubernetes-axi-v0.2.0) (2026-12-24)
 
 
