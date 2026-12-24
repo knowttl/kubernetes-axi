@@ -1,6 +1,6 @@
 {
   "name": "@knowttl/kubernetes-axi",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Agent-facing Kubernetes CLI backed by pinned kubectl",
   "license": "MIT",
   "repository": {
