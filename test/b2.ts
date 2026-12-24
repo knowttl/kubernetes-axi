@@ -125,6 +125,7 @@ const server = createServer({ key: readFileSync(join(directory, 'server.key')), 
   if (path === '/openapi/v3') return json({ paths: { 'api/v1': { serverRelativeURL: '/openapi/v3/api/v1?hash=synthetic' } } });
   if (path === '/openapi/v3/api/v1') return json({ openapi: '3.0.0', info: { title: 'Synthetic schema', version: 'v1' }, paths: {
     '/api/v1/namespaces/{namespace}/pods': { get: { 'x-kubernetes-group-version-kind': { group: '', version: 'v1', kind: 'Pod' }, responses: { '200': { description: 'A pod list' } } } },
+    '/api/v1/namespaces/{namespace}/configmaps/{name}': { patch: { 'x-kubernetes-group-version-kind': { group: '', version: 'v1', kind: 'ConfigMap' }, parameters: [{ name: 'fieldValidation', in: 'query', schema: { type: 'string' } }], responses: { '200': { description: 'The changed config map' } } } },
   }, components: { schemas: {
     'io.k8s.api.core.v1.Pod': { type: 'object', description: 'Synthetic pod schema', 'x-kubernetes-group-version-kind': [{ group: '', version: 'v1', kind: 'Pod' }], properties: { metadata: { type: 'object', description: 'Object identity' }, spec: { type: 'object', description: 'Pod specification' } } },
   } } });

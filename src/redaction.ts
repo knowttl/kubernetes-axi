@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { hosted } from './hosted-run.js';
 
 const MARKER = '[REDACTED]';
 // The own credential is first replaced by a per-process value that no cluster output can contain, so the notice never counts it.
@@ -79,29 +80,164 @@ export function clip(text: string, limit: number): string {
   return text.slice(0, start >= 0 && start + MARKER.length > limit ? start : limit);
 }
 
+/** A part of a text to hide. An empty one marks an empty value. */
+interface Range { start: number; end: number; pad?: string }
+interface Field extends Range { value: string }
+type Finder = (text: string) => Range[];
+
 /** Each BEGIN is matched once against the next END, so unclosed blocks cannot make the scan quadratic. */
-function privateKeys(text: string): string {
+function privateKeys(text: string): Range[] {
   const begin = /-----BEGIN [^-]*PRIVATE KEY-----/g;
   const close = /-----END [^-]*PRIVATE KEY-----/g;
-  let result = '';
-  let end = 0;
+  const found: Range[] = [];
   for (let match = begin.exec(text); match !== null; match = begin.exec(text)) {
     close.lastIndex = begin.lastIndex;
     // No END after this BEGIN means none after any later BEGIN either.
     if (!close.test(text)) break;
-    result += text.slice(end, match.index) + MARKER;
-    end = begin.lastIndex = close.lastIndex;
+    found.push({ start: match.index, end: close.lastIndex });
+    begin.lastIndex = close.lastIndex;
   }
-  return result + text.slice(end);
+  return found;
 }
 
+const jwt = /\beyJ[\w-]+(\.[\w-]+\.([\w-]+))?/g;
 /** JWTs, matched as one run per candidate so a long dot-free run is scanned once. */
-function jwts(text: string): string {
-  return text.replace(/\beyJ[\w-]+(\.[\w-]+\.[\w-]+)?/g, (run, rest?: string) => rest === undefined ? run : MARKER);
+function jwts(text: string): Range[] {
+  return [...text.matchAll(jwt)].filter(match => match[1] !== undefined).map(({ 0: run, index }) => ({ start: index, end: index + run.length }));
+}
+
+/** What /\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g of 0.1 found, in one pass: a JWT ends at a word character, and one that cannot may start again at its second part. */
+function earlierJwts(text: string): Range[] {
+  const pattern = new RegExp(jwt);
+  const found: Range[] = [];
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+    const [run, rest, last] = match;
+    if (rest === undefined || last === undefined) continue;
+    let end = match.index + run.length;
+    const first = end - last.length;
+    while (end > first && text[end - 1] === '-') end--;
+    if (end > first) found.push({ start: match.index, end });
+    pattern.lastIndex = end > first ? end : match.index + run.length - rest.length;
+  }
+  return found;
+}
+
+function jsonFields(text: string): Field[] {
+  return [...text.matchAll(jsonField)].map(({ 1: field = '', 2: value = '', index }) => ({ start: index + field.length + 1, end: index + field.length + 1 + value.length, value }));
+}
+
+/** A credential-named YAML field hides its value and every line indented under it, such as a block scalar. */
+function yamlFields(text: string): Field[] {
+  const found: Field[] = [];
+  yamlField.lastIndex = 0;
+  for (let field = yamlField.exec(text); field !== null; field = yamlField.exec(text)) {
+    const [line, lead = '', key = '', secret = '', ending = ''] = field;
+    // A boolean or null is never a secret.
+    if (/^(?:true|false|null|~)\s*$/i.test(secret)) continue;
+    const start = field.index + lead.length + key.length;
+    const lineEnd = field.index + line.length;
+    let end = start + secret.length;
+    let value = secret;
+    if (blockStart.test(secret)) {
+      let content = lineEnd;
+      for (let next = lineEnd; text[next] === '\n'; ) {
+        const stop = text.indexOf('\n', next + 1) < 0 ? text.length : text.indexOf('\n', next + 1);
+        const inner = text.slice(next + 1, stop);
+        if (inner.trim() !== '' && /^[ \t]*/.exec(inner)![0].length <= lead.length) break;
+        if (inner.trim() !== '') content = stop;
+        next = stop;
+      }
+      if (content === lineEnd) continue;
+      value = text.slice(lineEnd + 1, content);
+      end = ending && text[content - 1] === ending ? content - 1 : content;
+    }
+    found.push({ start, end, value, pad: /\s$/.test(key) ? '' : ' ' });
+    yamlField.lastIndex = Math.max(end, lineEnd);
+  }
+  return found;
+}
+
+// 0.1 allowed any white space before the field, also earlier lines, which finds the same values as its own line does and is quadratic.
+const earlierYamlField = new RegExp(`^([^\\S\\r\\n\\u2028\\u2029]*(?:${CREDENTIAL_FIELD})\\s*:\\s*)(.+)$`, 'gmi');
+function earlierYamlFields(text: string): Range[] {
+  return [...text.matchAll(earlierYamlField)].map(({ 0: line, 1: field = '', index }) => ({ start: index + field.length, end: index + line.length }));
+}
+
+function storageKeys(text: string): Field[] {
+  return [...text.matchAll(storageKey)].map(({ 0: match, 1: value = '', index }) => ({ start: index, end: index + match.length, value }));
+}
+
+/** A text in which earlier finds are already replaced, and where each of its parts stood in the original. */
+class Replaced {
+  private constructor(readonly text: string, private readonly parts: { at: number; start: number; end: number; marker: boolean }[]) {}
+
+  static of(text: string): Replaced { return new Replaced(text, [{ at: 0, start: 0, end: text.length, marker: false }]); }
+
+  private place(at: number, close: boolean): number {
+    let low = 0;
+    for (let high = this.parts.length - 1; low < high; ) {
+      const middle = (low + high + 1) >> 1;
+      if (close ? this.parts[middle]!.at < at : this.parts[middle]!.at <= at) low = middle; else high = middle - 1;
+    }
+    const part = this.parts[low]!;
+    return part.marker ? close ? part.end : part.start : part.start + at - part.at;
+  }
+
+  original({ start, end }: Range): Range {
+    const from = this.place(start, false);
+    return { start: from, end: start === end ? from : this.place(end, true) };
+  }
+
+  /** The ranges are in order and do not overlap. */
+  replace(ranges: Range[], marker: string): Replaced {
+    if (!ranges.length) return this;
+    const parts: { at: number; start: number; end: number; marker: boolean }[] = [];
+    let text = '';
+    let index = 0;
+    const keep = (from: number, to: number): void => {
+      while (index < this.parts.length) {
+        const part = this.parts[index]!;
+        const partEnd = this.parts[index + 1]?.at ?? this.text.length;
+        const start = Math.max(from, part.at);
+        const end = Math.min(to, partEnd);
+        if (start < end) {
+          parts.push({ at: text.length, marker: part.marker, start: part.marker ? part.start : part.start + start - part.at, end: part.marker ? part.end : part.start + end - part.at });
+          text += this.text.slice(start, end);
+        }
+        if (partEnd > to) break;
+        index++;
+      }
+    };
+    let from = 0;
+    for (const range of ranges) {
+      keep(from, range.start);
+      parts.push({ at: text.length, marker: true, ...this.original(range) });
+      text += marker;
+      from = range.end;
+    }
+    keep(from, this.text.length);
+    return new Replaced(text, parts);
+  }
+}
+
+/** Overlapping ranges become one, so each hidden part is replaced once. Ranges that only touch stay apart. */
+function merged(ranges: Range[]): Range[] {
+  const result: Range[] = [];
+  for (const range of [...ranges].sort((a, b) => a.start - b.start || b.end - a.end)) {
+    const last = result.at(-1);
+    if (last && (range.start < last.end || range.start === last.start || range.start === range.end && range.start === last.end)) {
+      last.end = Math.max(last.end, range.end);
+      if (range.pad && range.start === last.start) last.pad = range.pad;
+    }
+    else result.push({ ...range });
+  }
+  return result;
 }
 
 export class Redactor {
   private readonly forms = new Set<string>();
+  // The forms 0.1 registered, in its order. New forms never enter this list.
+  private readonly earlierForms = new Set<string>();
   /** Shows credential-named fields and storage keys the cluster returned. The tool's own credentials stay hidden. */
   show = false;
   /** Set once a value the cluster returned was hidden only because show is off. */
@@ -126,6 +262,9 @@ export class Redactor {
       let uri: string[] = [];
       // RFC 3986 also escapes the characters encodeURIComponent leaves alone.
       try { const encoded = encodeURIComponent(secret); uri = [encoded, encoded.replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)]; } catch { /* A lone surrogate has no URI form. */ }
+      for (const form of [secret, json, goJson, ...uri.slice(0, 1), formEncoded, Buffer.from(secret).toString('base64')]) {
+        for (const value of [form, JSON.stringify(form).slice(1, -1)]) this.earlierForms.add(value);
+      }
       // JSON encoders may escape the slash as well as quotes, backslashes and control characters.
       for (const form of [secret, json, goJson, ...[secret, json, goJson].map(text => text.replaceAll('/', '\\/')), ...uri, formEncoded, Buffer.from(secret).toString('base64'), ...encodedForms(secret, this.minEncoded)]) {
         for (const value of [form, JSON.stringify(form).slice(1, -1)]) this.forms.add(value);
@@ -133,28 +272,25 @@ export class Redactor {
     }
   }
 
+  /** A hosted run without the switch hides everything 0.1 hid as well. */
+  private get earlier(): boolean { return hosted() && !this.show; }
+
   /** Finds every form on the original text first, so overlapping forms leave no part visible. */
-  private own(value: string): string {
+  private own(value: string): Range[] {
     let reach: Int32Array | undefined;
     for (const form of this.forms) for (const at of occurrences(value, form)) {
       reach ??= new Int32Array(value.length);
       reach[at] = Math.max(reach[at]!, at + form.length);
     }
-    if (!reach) return value;
-    let result = '';
-    let from = 0;
-    let start = -1;
-    let end = 0;
-    for (let at = 0; at < value.length; at++) {
+    const found: Range[] = [];
+    if (reach) for (let at = 0; at < value.length; at++) {
       const stop = reach[at]!;
       if (stop === 0) continue;
-      if (start >= 0 && at <= end) { end = Math.max(end, stop); continue; }
-      if (start >= 0) { result += value.slice(from, start) + ownMark; from = end; }
-      start = at;
-      end = stop;
+      const last = found.at(-1);
+      if (last && at <= last.end) last.end = Math.max(last.end, stop);
+      else found.push({ start: at, end: stop });
     }
-    if (start >= 0) { result += value.slice(from, start) + ownMark; from = end; }
-    return result + value.slice(from);
+    return found;
   }
 
   private hidden(value: string, track: boolean): void {
@@ -163,57 +299,86 @@ export class Redactor {
     if (track && bare !== '' && !placeholder.test(bare) && !value.includes(ownMark)) this.vendorHidden = true;
   }
 
-  /** A credential-named YAML field hides its value and every line indented under it, such as a block scalar. */
-  private yaml(value: string, hide: boolean): string {
-    let result = '';
-    let from = 0;
-    yamlField.lastIndex = 0;
-    for (let field = yamlField.exec(value); field !== null; field = yamlField.exec(value)) {
-      const [line, lead = '', key = '', secret = '', ending = ''] = field;
-      // A boolean or null is never a secret.
-      if (/^(?:true|false|null|~)\s*$/i.test(secret)) continue;
-      const block = blockStart.test(secret);
-      let end = field.index + line.length;
-      if (block) {
-        let content = end;
-        for (let next = end; value[next] === '\n'; ) {
-          const stop = value.indexOf('\n', next + 1) < 0 ? value.length : value.indexOf('\n', next + 1);
-          const text = value.slice(next + 1, stop);
-          if (text.trim() !== '' && /^[ \t]*/.exec(text)![0].length <= lead.length) break;
-          if (text.trim() !== '') content = stop;
-          next = stop;
-        }
-        if (content === end) continue;
-        this.hidden(value.slice(end + 1, content), !hide);
-        end = content;
-      } else this.hidden(secret, !hide);
-      result += `${value.slice(from, field.index)}${lead}${key}${/\s$/.test(key) ? '' : ' '}${MARKER}${ending}`;
-      from = yamlField.lastIndex = end;
+  /** The places 0.1 hid: each registered form, longest first, and then each pattern, in the text the one before left. */
+  private earlierRanges(text: string): Range[] {
+    const forms = [...this.earlierForms].sort((a, b) => b.length - a.length).map((form): Finder => seen => {
+      const found: Range[] = [];
+      for (let at = seen.indexOf(form); at !== -1; at = seen.indexOf(form, at + form.length)) found.push({ start: at, end: at + form.length });
+      return found;
+    });
+    const found: Range[] = [];
+    let seen = Replaced.of(text);
+    for (const find of [...forms, privateKeys, earlierJwts, jsonFields, earlierYamlFields, storageKeys]) {
+      const ranges = find(seen.text);
+      for (const range of ranges) found.push(seen.original(range));
+      seen = seen.replace(ranges, MARKER);
     }
-    return result + value.slice(from);
+    return found;
+  }
+
+  /** Every place to hide in the original text. No find can take away text that another one needs. */
+  private ranges(text: string, hide: boolean): Range[] {
+    const always: Finder[] = [privateKeys, jwts];
+    const fields = !this.show || hide ? [jsonFields, yamlFields, storageKeys] : [];
+    const own = this.own(text);
+    const found = [...own];
+    let seen = Replaced.of(text).replace(own, ownMark);
+    // Each rule reads what the one before left, so a value goes on behind the own credential, line breaks included.
+    for (const find of always) {
+      const ranges = find(seen.text);
+      for (const range of ranges) found.push(seen.original(range));
+      seen = seen.replace(ranges, MARKER);
+    }
+    for (const find of fields) {
+      const ranges = find(seen.text);
+      for (const range of ranges) { this.hidden(range.value, !hide); found.push(seen.original(range)); }
+      seen = seen.replace(ranges, MARKER);
+    }
+    // Each rule also reads the original text.
+    for (const find of always) for (const range of find(text)) found.push(range);
+    if (this.earlier) for (const range of this.earlierRanges(text)) found.push(range);
+    const known = merged(found);
+    for (const find of fields) {
+      let index = 0;
+      for (const range of find(text)) {
+        while (index < known.length && known[index]!.end < range.end) index++;
+        const cover = known[index];
+        if (!cover || cover.start > range.start) this.hidden(range.value, !hide);
+        found.push(range);
+      }
+    }
+    return merged(found);
   }
 
   /** Previews and journals pass hide, which keeps every rule on and never raises the notice. */
   text(value: string, hide = false): string {
-    value = jwts(privateKeys(this.own(value)));
-    if (!this.show || hide) {
-      value = this.yaml(value.replace(jsonField, (_match, field: string, secret: string) => { this.hidden(secret, !hide); return `${field}"${MARKER}"`; }), hide)
-        .replace(storageKey, (_match, secret: string) => { this.hidden(secret, !hide); return MARKER; });
+    let result = '';
+    let from = 0;
+    for (const { start, end, pad = '' } of this.ranges(value, hide)) {
+      result += `${value.slice(from, start)}${this.earlier ? '' : pad}${MARKER}`;
+      from = end;
     }
-    return value.replaceAll(ownMark, MARKER);
+    return result + value.slice(from);
   }
 
   value(data: unknown, hide = false): unknown {
     if (typeof data === 'string') return this.text(data, hide);
     if (Array.isArray(data)) return data.map(value => this.value(value, hide));
     if (data !== null && typeof data === 'object') return Object.fromEntries(Object.entries(data).map(([key, value]) => {
-      if ((!this.show || hide) && credentialKey.test(key) && value !== null && typeof value !== 'boolean') {
-        if (!hide && value !== undefined) this.hidden(jwts(privateKeys(this.own(typeof value === 'string' ? value : JSON.stringify(value)))), true);
+      if ((!this.show || hide) && credentialKey.test(key) && (this.earlier || value !== null && typeof value !== 'boolean')) {
+        if (!hide && value !== undefined) this.hidden(this.withoutKeys(typeof value === 'string' ? value : JSON.stringify(value)), true);
         return [this.text(key, hide), MARKER];
       }
       return [this.text(key, hide), this.value(value, hide)];
     }));
     return data;
+  }
+
+  /** The text with the own credential, private keys and JWTs replaced, which never raise the notice. */
+  private withoutKeys(value: string): string {
+    let seen = Replaced.of(value).replace(this.own(value), ownMark);
+    for (const find of [privateKeys, jwts]) seen = seen.replace(find(seen.text), MARKER);
+    return seen.text;
   }
 
   byteStream(): { push: (bytes: Buffer) => Buffer; end: () => Buffer } {

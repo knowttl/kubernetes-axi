@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { Ajv } from 'ajv';
 import { Failure } from './errors.js';
+import { hosted } from './hosted-run.js';
 import { readPrivate } from './private-files.js';
 
 type SecretRef = { env: string } | { file: string };
@@ -79,7 +80,8 @@ async function resolveSecret(ref: SecretRef, diagnostic: boolean): Promise<strin
 export function validateEnvironment(): void {
   for (const name of ['READ_ONLY', 'SHOW_SECRETS', 'HOSTED', 'COLLECTION_DELETE', 'ACQUIRE_CREDENTIAL']) {
     const value = process.env[`KUBERNETES_AXI_${name}`];
-    if (value !== undefined && value !== '' && !/^(true|false|0|1)$/i.test(value)) {
+    // An empty read-only value means unset, except in a hosted run, where it was always refused and must not allow native writes.
+    if (value !== undefined && (value !== '' || hosted() && name === 'READ_ONLY') && !/^(true|false|0|1)$/i.test(value)) {
       throw new Failure('CONFIG_INVALID', `KUBERNETES_AXI_${name} must be true, false, 1 or 0.`);
     }
   }

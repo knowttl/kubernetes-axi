@@ -507,6 +507,35 @@ export async function checkMutations({ run, check, environment, directory, reque
       assert.equal(effects.filter(effect => !effect.dryRun).length, 0, 'preparation and server dry run change nothing');
     } finally { delete environment.KUBERNETES_AXI_HOSTED; }
   });
+  await test('hosted-server-dry-run-validates-with-the-schema', async () => {
+    writeFileSync(passthroughFile, JSON.stringify(passthroughManifest));
+    environment.KUBERNETES_AXI_HOSTED = '1';
+    try {
+      const result = await run(['server-dry-run', '--', 'create', '-f', passthroughFile, '-n', ns, '--validate=true']);
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      assert(requests.some(request => request.startsWith('/openapi/v3')), requests.join('\n'));
+      assert.deepEqual(effects.map(({ method, path, dryRun }) => ({ method, path, dryRun })), [{ method: 'POST', path: `${core}/configmaps`, dryRun: true }]);
+    } finally { delete environment.KUBERNETES_AXI_HOSTED; }
+  });
+  await test('hosted-run-hides-the-same-with-the-switch-off-as-without-it', async () => {
+    objects.set(`${core}/configmaps/credentials`, doc('v1', 'ConfigMap', 'credentials', ns, { data: { token: 'true', password: 'synthetic-vendor-password', note: 'kept' } }));
+    const saved = environment.KUBERNETES_AXI_CONFIG!;
+    const off = join(directory, 'switch-off.json');
+    const file = JSON.parse(readFileSync(saved, 'utf8')) as { profiles: Record<string, object> };
+    writeFileSync(off, JSON.stringify({ ...file, profiles: Object.fromEntries(Object.entries(file.profiles).map(([name, profile]) => [name, { ...profile, showSecrets: false }])) }), { mode: 0o600 });
+    const reads = [['native', '--', 'get', 'configmap', 'credentials', '-n', ns, '-o', 'yaml'], ['native', '--', 'get', `--raw=${core}/configmaps/credentials`], ['native', '--', 'get', 'secrets', '-n', ns, '-o', 'yaml']];
+    const printed = async (): Promise<object[]> => { const all = []; for (const args of reads) all.push(await run(args)); return all; };
+    environment.KUBERNETES_AXI_HOSTED = '1';
+    try {
+      const unset = await printed();
+      assert.match(JSON.stringify(unset), /note: kept/);
+      assert.doesNotMatch(JSON.stringify(unset), /token: \\"true|synthetic-vendor-password/);
+      for (const value of ['false', '0']) { environment.KUBERNETES_AXI_SHOW_SECRETS = value; assert.deepEqual(await printed(), unset, value); }
+      delete environment.KUBERNETES_AXI_SHOW_SECRETS;
+      environment.KUBERNETES_AXI_CONFIG = off;
+      assert.deepEqual(await printed(), unset, 'showSecrets: false');
+    } finally { delete environment.KUBERNETES_AXI_HOSTED; delete environment.KUBERNETES_AXI_SHOW_SECRETS; environment.KUBERNETES_AXI_CONFIG = saved; }
+  });
   await test('secret-reads-follow-the-switch', async () => {
     const own = Buffer.from(environment.SYNTHETIC_TOKEN!).toString('base64');
     objects.set(`${core}/secrets/own`, doc('v1', 'Secret', 'own', ns, { data: { token: own, other: 'b3RoZXI=' } }));
