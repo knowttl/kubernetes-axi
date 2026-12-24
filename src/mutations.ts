@@ -177,7 +177,8 @@ export async function mutationSession(configFile: string, invocation: Invocation
   const upstream = async (method: string, path: string, body?: unknown, contentType = 'application/json', wire?: string, impersonation: Record<string, string[]> = {}): Promise<Reply> => {
     if (++count > 256 || Date.now() >= deadline) throw new Failure('UPSTREAM_TIMEOUT', 'The bounded operation exhausted its request or time budget.');
     if (!/^\/(?:api(?:\/|\?|$)|apis(?:\/|\?|$)|version(?:\?|$)|openapi\/)/.test(path) || path.includes('..') || /\/\/|%2f|%2e/i.test(path)) throw new Failure('USAGE', 'Only discovered Kubernetes API routes are supported.', 2);
-    const effect = classifyRoute(method, path).effect;
+    // A hosted run refuses the schema routes to callers, while kubectl still reads them for validation.
+    const effect = hosted() && path.startsWith('/openapi/') ? 'read' : classifyRoute(method, path).effect;
     if (['connection', 'execution'].includes(effect) || effect === 'credentials' && !credentialIssuance) throw new Failure('EFFECT_UNCLASSIFIED', 'This route requires its explicit bounded execution or acquisition capability.');
     let token = user.token;
     let cert = user['client-certificate-data'] ? Buffer.from(user['client-certificate-data'], 'base64').toString() : undefined;

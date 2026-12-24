@@ -178,7 +178,8 @@ test('a hosted run prints the earlier write refusals, also with an explicit sett
   process.env.KUBERNETES_AXI_READ_ONLY = 'false';
   process.env.KUBERNETES_AXI_ACQUIRE_CREDENTIAL = 'false';
   assert.equal(refusal(['prepare', '--', 'create', 'token', 'reader'])?.message, 'Token issuance requires KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true and a private delivery pipe on confirmation.');
-  for (const method of ['GET', 'POST']) assert.throws(() => classifyRoute(method, '/unknown'), { message: 'Use a canonical /api/v1 or /apis/<group>/<version> route or a known API server path.' });
+  assert.throws(() => classifyRoute('GET', '/unknown'), { message: 'The raw route has no reviewed effect classification.' });
+  assert.throws(() => classifyRoute('POST', '/unknown'), { message: 'Raw writes require a versioned Kubernetes resource API route.' });
 });
 
 test('an explicit off on collection deletion refuses every native collection delete before sending', () => {
@@ -211,10 +212,13 @@ test('an explicit off on collection deletion refuses every native collection del
     process.env.KUBERNETES_AXI_HOSTED = hostedRun ? '1' : '';
     for (const args of [...collections, ...routes.map(deletes), ...named]) assert.equal(refusal(args), undefined, `unset allows ${args.join(' ')}`);
   }
-  for (const hostedRun of [false, true]) for (const value of ['false', '0']) {
-    process.env.KUBERNETES_AXI_HOSTED = hostedRun ? '1' : '';
+  process.env.KUBERNETES_AXI_HOSTED = '1';
+  process.env.KUBERNETES_AXI_COLLECTION_DELETE = 'false';
+  for (const args of [...collections, ...routes.map(deletes), ...named]) assert.equal(refusal(args), undefined, `0.1 limited only guarded deletes: ${args.join(' ')}`);
+  process.env.KUBERNETES_AXI_HOSTED = '';
+  for (const value of ['false', '0']) {
     process.env.KUBERNETES_AXI_COLLECTION_DELETE = value;
-    const message = hostedRun ? 'Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.' : 'Bulk deletion is disabled because KUBERNETES_AXI_COLLECTION_DELETE is false. Unset it or set it to true.';
+    const message = 'Bulk deletion is disabled because KUBERNETES_AXI_COLLECTION_DELETE is false. Unset it or set it to true.';
     for (const args of [...collections, ...routes.map(deletes)]) assert.deepEqual([refusal(args)?.code, refusal(args)?.message], ['CAPABILITY_UNAVAILABLE', message], args.join(' '));
     for (const route of tricks) {
       assert.match(refusal(deletes(route))?.code ?? 'sent', /^(?:EFFECT_UNCLASSIFIED|CAPABILITY_UNAVAILABLE)$/, route);

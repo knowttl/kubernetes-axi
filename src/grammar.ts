@@ -195,8 +195,8 @@ export function parse(args: string[], session = false, options: { showSecrets?: 
   if (!command.effect) throw new Failure('EFFECT_UNCLASSIFIED', 'The command has no reviewed effect classification.');
   const directWrite = passthroughWrite({ native, session, ...(workflow ? { workflow } : {}), command });
   if (!help) {
-    if ([impersonated.user, ...impersonated.groups, impersonated.uid].includes('')) throw new Failure('USAGE', 'Supply nonempty values for --as, --as-group and --as-uid.', 2);
-    if (impersonated.user === undefined && (impersonated.groups.length || impersonated.uid !== undefined)) throw new Failure('USAGE', '--as-group and --as-uid require --as.', 2);
+    if (!hosted() && [impersonated.user, ...impersonated.groups, impersonated.uid].includes('')) throw new Failure('USAGE', 'Supply nonempty values for --as, --as-group and --as-uid.', 2);
+    if (!hosted() && impersonated.user === undefined && (impersonated.groups.length || impersonated.uid !== undefined)) throw new Failure('USAGE', '--as-group and --as-uid require --as.', 2);
     if (['exec', 'attach', 'debug'].includes(command.path) && (flags.get('tty') === 'true' || !session && flags.get('stdin') === 'true') || command.path === 'debug' && flags.get('attach') !== 'false' || !session && command.path === 'port-forward') throw new Failure('LOCAL_TERMINAL_REQUIRED', executionLimit);
     const requestTimeout = session ? '0' : boundedRequestTimeout;
     if (['exec', 'attach'].includes(command.path) && flags.has('request-timeout') && flags.get('request-timeout') !== requestTimeout) throw new Failure('USAGE', `--request-timeout must be ${requestTimeout} for ${session ? 'hosted' : 'standalone'} exec/attach; omit it to use the supported execution bound.`, 2);
@@ -243,16 +243,16 @@ export function parse(args: string[], session = false, options: { showSecrets?: 
       const writeInput = directWrite && ['fileRead', 'clusterWrite'].includes(flag.effect) && !['template', 'rm'].includes(name) || workflow && ['prepare', 'server-dry-run'].includes(workflow.kind) && (flag.effect === 'fileRead' && ['filename', 'patch-file'].includes(flag.name) || session && flag.name === 'kustomize' || flag.effect === 'clusterWrite' && (['dry-run', 'server-side', 'force-conflicts', 'force', 'prune', 'prune-allowlist'].includes(flag.name) || command.path === 'debug' && flag.name === 'profile'));
       const boundedExecution = (guarded || command.path === 'debug') && ['stdin', 'tty', 'attach'].includes(name) && (flags.get(name) === 'false' || session && name === 'stdin');
       const raw = name === 'raw' && (command.path === 'get' || (Boolean(workflow) || directWrite) && command.effect === 'clusterWrite');
-      // The API server's impersonate RBAC decides. Frozen workflows do not bind an impersonated identity yet.
-      const impersonation = flag.effect === 'impersonation' && !workflow;
+      // The API server's impersonate RBAC decides. Frozen workflows do not bind an impersonated identity yet. A hosted run refuses both kinds, as 0.1 did.
+      const impersonation = flag.effect === 'impersonation' && !workflow && !hosted();
       // These subresources return the object or a plain view of it. Others connect, execute or issue credentials.
-      const subresourceRead = name === 'subresource' && command.access === 'read' && ['status', 'scale', 'resize'].includes(flags.get(name)!);
+      const subresourceRead = !hosted() && name === 'subresource' && command.access === 'read' && ['status', 'scale', 'resize'].includes(flags.get(name)!);
       if (!(own.nativeConfig && flag.name === 'context') && !raw && !writeInput && !boundedExecution && !impersonation && !subresourceRead && !['argument', 'presentation'].includes(flag.effect)) throw new Failure('USAGE', `--${flag.name} is unavailable under the isolated bounded-read policy (${flag.effect}).`, 2);
       if (flag.name === 'output' && /file[=\s]|template-file/.test(flags.get(flag.name)!)) throw new Failure('USAGE', 'File templates require a later local-file capability.', 2);
     }
     if (directWrite) {
       refuseReadOnly();
-      if (command.path === 'delete' && setting('KUBERNETES_AXI_COLLECTION_DELETE') === false && collectionDelete(positionals, flags, filenames)) bulkDeletion();
+      if (!hosted() && command.path === 'delete' && setting('KUBERNETES_AXI_COLLECTION_DELETE') === false && collectionDelete(positionals, flags, filenames)) bulkDeletion();
     }
     else if (command.effect === 'clusterWrite') {
       requireWrites();
@@ -311,12 +311,11 @@ export function requireSwitch(name: string, hostedMessage: string, subject: stri
 }
 
 export function requireWrites(): void {
-  const readOnly = setting('KUBERNETES_AXI_READ_ONLY');
   if (hosted()) {
-    if (readOnly !== false) throw new Failure('READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.');
+    if (!/^(false|0)$/i.test(process.env.KUBERNETES_AXI_READ_ONLY ?? '')) throw new Failure('READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.');
     return;
   }
-  if (readOnly === true) throw new Failure('READ_ONLY', 'Writes are disabled because KUBERNETES_AXI_READ_ONLY is set to true.');
+  if (setting('KUBERNETES_AXI_READ_ONLY') === true) throw new Failure('READ_ONLY', 'Writes are disabled because KUBERNETES_AXI_READ_ONLY is set to true.');
 }
 
 export const bulkDeletion = (): void => requireSwitch('KUBERNETES_AXI_COLLECTION_DELETE', 'Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.', 'Bulk deletion');
@@ -378,7 +377,7 @@ export function clientOnly(invocation: Invocation): boolean {
 export function commandHelp(command: Command): object {
   return {
     command: command.path || 'kubernetes-axi', description: command.description,
-    usage: command.use, effect: command.effect, ...(command.access ? { access: command.access } : {}),
+    usage: command.use, effect: command.effect, ...(command.access && !hosted() ? { access: command.access } : {}),
     ...(['exec', 'attach', 'debug', 'get', 'logs', 'port-forward'].includes(command.path) ? { capabilityBoundary: executionLimit } : {}),
     ...(command.operations ? { operations: command.operations } : {}),
     ...(command.compatibilityLimit ? { compatibilityLimit: command.compatibilityLimit } : {}),

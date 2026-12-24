@@ -268,6 +268,18 @@ kubernetes-axi --native-config /absolute/kubeconfig --trust-exec get pods
   The source file is updated only after the command succeeds.
   Generic `config set`, credential argv writes and raw credential inspection are refused.
 
+### Hosted runs
+
+A host such as Artium decides who may use the tool, so a hosted run keeps the access and hiding rules of 0.1 where this version is wider on its own.
+
+- Impersonation flags and `--subresource` are refused.
+- Raw GET routes are `/version`, `/api`, `/apis`, a group version, a resource, a named object and its `log`, `status` or `scale` subresource.
+  Health, metrics, schema and other subresource routes are refused.
+- An empty `KUBERNETES_AXI_READ_ONLY` is refused as invalid instead of counting as unset.
+- `KUBERNETES_AXI_COLLECTION_DELETE` limits only guarded deletes.
+- While Secret data is hidden, the rules of 0.1 run as well and everything either version hid stays hidden, such as a boolean under a credential-named field.
+- `apply view-last-applied` of a Secret is refused, as in every run that hides Secret data.
+
 ### Hosted sessions
 
 Used with an Artium host that has the Kubernetes session integration (a frozen local fixture is the only verified integration).
@@ -331,7 +343,7 @@ Environment variables:
 | `KUBERNETES_AXI_COLLECTION_DELETE` | Unset, empty, `true` or `1` allows bulk deletion. `false` or `0` refuses guarded bulk deletion and every native delete that does not name exactly one object, before any request. |
 | `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` | Unset, empty, `true` or `1` allows token issuance. `false` or `0` refuses it. |
 | `KUBERNETES_AXI_SHOW_SECRETS` | `true` or `1` shows Secret data and credential-named fields the cluster returns, and RBAC decides. `false` or `0` hides them even when the profile sets `showSecrets`. Unset uses the profile's `showSecrets`, which defaults to `false`. |
-| `KUBERNETES_AXI_HOSTED` | Set by a host such as Artium. With it, an unset `KUBERNETES_AXI_READ_ONLY` refuses guarded writes, an unset `KUBERNETES_AXI_COLLECTION_DELETE` or `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` refuses its operation, refusals keep their earlier text and no Secret notice is printed. Hosted sessions and the host transport set it implicitly. |
+| `KUBERNETES_AXI_HOSTED` | Set by a host such as Artium. With it, an unset `KUBERNETES_AXI_READ_ONLY` refuses guarded writes, an unset `KUBERNETES_AXI_COLLECTION_DELETE` or `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` refuses its operation, refusals keep their earlier text and no Secret notice is printed. It also keeps the access and hiding rules of 0.1, see [Hosted runs](#hosted-runs). Hosted sessions and the host transport set it implicitly. |
 
 A partial environment profile fails rather than borrowing fields from the file.
 With no environment fields or selection, the file's `defaultProfile` is used, or its sole profile.

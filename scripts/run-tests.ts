@@ -46,6 +46,7 @@ const jobs: Job[] = [
   { name: 'access-contract', command: 'node', args: ['test/access-contract.ts'] },
   { name: 'confirm-outcomes', command: 'node', args: ['test/confirm-outcomes.ts'] },
   { name: 'redaction', command: 'node', args: ['test/redaction.ts'] },
+  { name: 'hosted-parity', command: 'node', args: ['test/hosted-parity.ts'] },
   { name: 'suite-complete regression', command: 'node', args: ['test/suite-complete.test.ts'] },
 ];
 

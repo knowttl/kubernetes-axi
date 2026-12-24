@@ -23,13 +23,12 @@ const nativeConfig = { apiVersion: 'v1', kind: 'Config', clusters: [{ name: 'sel
 writeFileSync(native, JSON.stringify(nativeConfig), { mode: 0o600 });
 const environment: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('KUBERNETES_AXI_'))),
   KUBERNETES_AXI_CONFIG: config, SYNTHETIC_TOKEN: 'synthetic-token', SAME_TOKEN: 'synthetic-token', OTHER_TOKEN: 'different-token', KUBERNETES_AXI_READ_ONLY: 'false', TMPDIR: directory, XDG_CONFIG_HOME: directory };
-const calls: { method: string; path: string; host: string; authorization: string; proxyAuthorization: string | undefined; connection: string | undefined; impersonation: string[] }[] = [];
+const calls: { method: string; path: string; host: string; authorization: string; proxyAuthorization: string | undefined; connection: string | undefined }[] = [];
 let refusal = false;
 let redirect = false;
 let holding = false;
 const relay = createServer((incoming, response) => {
-  calls.push({ method: incoming.method!, path: incoming.url!, host: incoming.headers.host!, authorization: incoming.headers.authorization!, proxyAuthorization: incoming.headers['proxy-authorization'], connection: incoming.headers.connection,
-    impersonation: Object.entries(incoming.headersDistinct).filter(([name]) => name.startsWith('impersonate-')).flatMap(([name, values]) => values!.map(value => `${name}=${value}`)) });
+  calls.push({ method: incoming.method!, path: incoming.url!, host: incoming.headers.host!, authorization: incoming.headers.authorization!, proxyAuthorization: incoming.headers['proxy-authorization'], connection: incoming.headers.connection });
   if (holding) return;
   if (refusal) { response.writeHead(502).end(); return; }
   if (redirect) { response.writeHead(302, { location: origin + '/bypass' }).end(); return; }
@@ -129,20 +128,12 @@ try {
   assert(calls.some(call => call.method === 'PATCH' && call.path.split('?')[0] === '/api/v1/namespaces/synthetic-b3/configmaps/absent' && call.authorization === 'Bearer synthetic-token'), JSON.stringify(calls));
   assert(calls.every(call => call.connection === 'keep-alive'), JSON.stringify(calls));
   const identity = ['--as=synthetic-reader', '--as-group=team-a', '--as-group=team-b', '--as-uid=synthetic-uid'];
-  for (const [args, target] of [
-    [['native', '--', 'get', 'configmap', 'absent', '-n', 'synthetic-b3', '-o', 'name'], '/api/v1/namespaces/synthetic-b3/configmaps/absent'],
-    [['describe', 'configmap', 'absent', '-n', 'synthetic-b3'], '/api/v1/namespaces/synthetic-b3/configmaps/absent'],
-    [relayedWrite, '/api/v1/namespaces/synthetic-b3/configmaps/absent'],
-  ] as const) {
-    calls.length = 0;
-    const impersonated = await run([...args, ...identity], alias);
-    assert.equal(impersonated.code, 0, args.join(' ') + impersonated.stdout + impersonated.stderr + JSON.stringify(calls.map(call => call.path)));
-    const selected = calls.filter(call => call.path.split('?')[0] === target);
-    assert(selected.length > 0, args.join(' ') + JSON.stringify(calls));
-    for (const call of calls) {
-      assert(call.host === 'cluster.invalid:6443' && call.connection === 'keep-alive' && call.authorization === 'Bearer synthetic-token' && call.proxyAuthorization === undefined, JSON.stringify(call));
-      if (call.path.split('?')[0] === '/version') continue;
-      assert.deepEqual(call.impersonation.sort(), ['impersonate-group=team-a', 'impersonate-group=team-b', 'impersonate-uid=synthetic-uid', 'impersonate-user=synthetic-reader'], args.join(' ') + JSON.stringify(call));
+  for (const args of [['native', '--', 'get', 'configmap', 'absent', '-n', 'synthetic-b3', '-o', 'name'], ['describe', 'configmap', 'absent', '-n', 'synthetic-b3'], relayedWrite]) {
+    for (const flag of identity) {
+      calls.length = 0;
+      const impersonated = await run([...args, flag], alias);
+      assert.equal((decode(impersonated.stdout) as any).error.code, 'USAGE', args.join(' ') + flag + impersonated.stdout);
+      assert.equal(calls.length, 0);
     }
   }
   const { forwardedHeaders } = await import('../dist/transport.js');
