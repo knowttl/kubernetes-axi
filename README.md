@@ -272,6 +272,8 @@ kubernetes-axi --native-config /absolute/kubeconfig --trust-exec get pods
 
 A host such as Artium decides who may use the tool, so a hosted run keeps the access and hiding rules of 0.1 where this version is wider on its own.
 
+A host that imports the parser from `dist/grammar.js` into its own process must set `KUBERNETES_AXI_HOSTED=1` around that call as well, or the parser applies the rules of a run on its own.
+
 - Impersonation flags and `--subresource` are refused.
 - Raw GET routes are `/version`, `/api`, `/apis`, a group version, a resource, a named object and its `log`, `status` or `scale` subresource.
   Health, metrics, schema and other subresource routes are refused.

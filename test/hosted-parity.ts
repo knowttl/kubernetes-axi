@@ -81,7 +81,10 @@ test('a hosted run hides what 0.1 hid by name and what 0.2 hid as a block', () =
   assert.equal(hide(Redactor, [], 'token: true\npassword: null\nname: kept'), `token: ${marker}\npassword: ${marker}\nname: kept`);
   assert.equal(hide(Redactor, [], 'token:\n\nother: next\nname: kept'), `token:\n\n${marker}\nname: kept`);
   assert.equal(hide(Redactor, [], 'client-key-data: |\n  one\n  two\nname: kept'), `client-key-data: ${marker}\nname: kept`);
+  assert.equal(hide(Redactor, [], 'password:x\nname: kept'), `password:${marker}\nname: kept`, 'no space is added, as in 0.1');
+  assert.equal(hide(Redactor, [], 'password:x\nname: kept', { hosted: false }), `password: ${marker}\nname: kept`);
   assert.equal(hide(Redactor, [], { token: true }, { show: true }), '{"token":true}', 'an explicit showSecrets keeps the 0.2 rules');
+  assert.equal(hide(Redactor, [own], `token: true\npassword: x\napiKey: ${own}`, { show: true }), `token: true\npassword: x\napiKey: ${marker}`, 'an explicit showSecrets hides no more than 0.2.0');
 });
 
 // Seeded texts of short unique words, so a part one version hides and the other prints is seen.

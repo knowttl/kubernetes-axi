@@ -250,7 +250,6 @@ export class Redactor {
   extended(minEncoded: number): Redactor {
     const copy = new Redactor(minEncoded);
     for (const form of this.forms) copy.forms.add(form);
-    for (const form of this.earlierForms) copy.earlierForms.add(form);
     copy.show = true;
     return copy;
   }
@@ -337,7 +336,7 @@ export class Redactor {
     }
     // Each rule also reads the original text.
     for (const find of always) for (const range of find(text)) found.push(range);
-    if (this.earlier) for (const range of [...earlierJwts(text), ...earlierYamlFields(text), ...this.earlierRanges(text)]) found.push(range);
+    if (this.earlier) for (const range of this.earlierRanges(text)) found.push(range);
     const known = merged(found);
     for (const find of fields) {
       let index = 0;
