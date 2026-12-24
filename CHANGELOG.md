@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.2.0](https://github.com/knowttl/kubernetes-axi/compare/kubernetes-axi-v0.1.7...kubernetes-axi-v0.2.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* Guarded writes, guarded bulk deletion and token issuance now work without any setting, and the API server's RBAC decides. KUBERNETES_AXI_READ_ONLY=true refuses every write, KUBERNETES_AXI_COLLECTION_DELETE=false refuses guarded bulk deletion and every native delete that does not name exactly one object, and KUBERNETES_AXI_ACQUIRE_CREDENTIAL=false refuses token issuance. A host keeps the earlier defaults and refusal texts by setting KUBERNETES_AXI_HOSTED=1. Secret data stays hidden unless showSecrets: true or KUBERNETES_AXI_SHOW_SECRETS=1 is set, and native apply view-last-applied of a Secret is refused while it is hidden.
+
+### Features
+
+* allow writes by default and add one switch for Secret data ([#86](https://github.com/knowttl/kubernetes-axi/issues/86)) ([f4628c1](https://github.com/knowttl/kubernetes-axi/commit/f4628c111eea9366f1afe3057b84b2bd9d561716))
+* let RBAC decide impersonation, read subresources and raw GET routes ([#85](https://github.com/knowttl/kubernetes-axi/issues/85)) ([530a6bd](https://github.com/knowttl/kubernetes-axi/commit/530a6bd88fb2d951773601e5f2efbc84b7f2264d))
+
+
+### Bug Fixes
+
+* keep the credential-helper socket under the AF_UNIX path limit ([#76](https://github.com/knowttl/kubernetes-axi/issues/76)) ([eb580a0](https://github.com/knowttl/kubernetes-axi/commit/eb580a00a2873fd54b0c6d2ffda22f1afc6d30df))
+* prepare pinned Go modules before the offline tests ([#77](https://github.com/knowttl/kubernetes-axi/issues/77)) ([21bf54a](https://github.com/knowttl/kubernetes-axi/commit/21bf54aede5081b5439424bc1b1686548837d4ef))
+* prepare the pinned Python before the offline tests ([#78](https://github.com/knowttl/kubernetes-axi/issues/78)) ([ae83362](https://github.com/knowttl/kubernetes-axi/commit/ae83362f0e6d0b33e26f37d78d56c7927e405911))
+* tighten retired-gate matcher and markdown file filters ([#74](https://github.com/knowttl/kubernetes-axi/issues/74)) ([028316d](https://github.com/knowttl/kubernetes-axi/commit/028316d7f35a825bdab41974eadc9f002439a857))
+
+
+### Performance Improvements
+
+* cache pinned kubectl and run local checks concurrently ([#69](https://github.com/knowttl/kubernetes-axi/issues/69)) ([d833c73](https://github.com/knowttl/kubernetes-axi/commit/d833c734a56eab5334c0a7f83f29c44e6c860cca))
+
 ## [0.1.7](https://github.com/knowttl/kubernetes-axi/compare/kubernetes-axi-v0.1.6...kubernetes-axi-v0.1.7) (2026-12-01)
 
 
