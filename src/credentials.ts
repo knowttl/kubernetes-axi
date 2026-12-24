@@ -14,6 +14,7 @@ export interface Profile {
   token?: SecretRef;
   clientCertificate?: string;
   privateKey?: SecretRef;
+  showSecrets?: boolean;
 }
 export interface Identity {
   profile: Profile;
@@ -76,16 +77,32 @@ async function resolveSecret(ref: SecretRef, diagnostic: boolean): Promise<strin
 }
 
 export function validateEnvironment(): void {
-  const readOnly = process.env.KUBERNETES_AXI_READ_ONLY;
-  if (readOnly !== undefined && !/^(true|false|0|1)$/i.test(readOnly)) {
-    throw new Failure('CONFIG_INVALID', 'KUBERNETES_AXI_READ_ONLY must be true, false, 1 or 0.');
+  for (const name of ['READ_ONLY', 'SHOW_SECRETS', 'HOSTED', 'COLLECTION_DELETE', 'ACQUIRE_CREDENTIAL']) {
+    const value = process.env[`KUBERNETES_AXI_${name}`];
+    if (value !== undefined && value !== '' && !/^(true|false|0|1)$/i.test(value)) {
+      throw new Failure('CONFIG_INVALID', `KUBERNETES_AXI_${name} must be true, false, 1 or 0.`);
+    }
   }
+}
+
+const environmentFields = ['ORIGIN', 'AUTH', 'NAMESPACE', 'CERTIFICATE_AUTHORITY', 'TOKEN', 'CLIENT_CERTIFICATE', 'PRIVATE_KEY'] as const;
+
+/** The selected file profile's showSecrets field. An environment profile uses KUBERNETES_AXI_SHOW_SECRETS only. */
+export async function profileShowsSecrets(config?: string, selected?: string): Promise<boolean> {
+  const name = selected ?? process.env.KUBERNETES_AXI_PROFILE;
+  if (!name && environmentFields.some(field => process.env[`KUBERNETES_AXI_${field}`] !== undefined)) return false;
+  try {
+    const file = await profiles(config);
+    const names = Object.keys(file.profiles);
+    const chosen = name ?? file.defaultProfile ?? (names.length === 1 ? names[0] : undefined);
+    return chosen !== undefined && Object.hasOwn(file.profiles, chosen) && file.profiles[chosen]!.showSecrets === true;
+  } catch { return false; }
 }
 
 export async function identity(config?: string, selected?: string, diagnostic = false): Promise<Identity> {
   validateEnvironment();
   const name = selected ?? process.env.KUBERNETES_AXI_PROFILE;
-  const fields = ['ORIGIN', 'AUTH', 'NAMESPACE', 'CERTIFICATE_AUTHORITY', 'TOKEN', 'CLIENT_CERTIFICATE', 'PRIVATE_KEY'] as const;
+  const fields = environmentFields;
   let profile: unknown;
   let source: string;
   if (!name && fields.some(field => process.env[`KUBERNETES_AXI_${field}`] !== undefined)) {

@@ -25,7 +25,8 @@ export function classifyRoute(method: string, path: string): { effect: 'read' | 
   const api = groupVersion.exec(url.pathname);
   if (!api || api[2] && !api[3]) {
     if (api && api[4] === undefined && readMethod) return { effect: streaming ? 'connection' : 'read', resource: undefined };
-    throw new Failure('EFFECT_UNCLASSIFIED', 'Use a canonical /api/v1 or /apis/<group>/<version> route or a known API server path.');
+    if (!readMethod) throw new Failure('EFFECT_UNCLASSIFIED', 'Raw writes require a versioned Kubernetes resource API route.');
+    throw new Failure('EFFECT_UNCLASSIFIED', 'Use a canonical /api/v<n> or /apis/<group>/<version> route, or a known API server path such as /version.');
   }
   if (!readMethod && !api[4]) throw new Failure('EFFECT_UNCLASSIFIED', 'Raw writes require a versioned Kubernetes resource API route.');
   const segments = api[4]?.split('/') ?? [];

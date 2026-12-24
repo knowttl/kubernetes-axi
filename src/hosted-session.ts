@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { join, posix, relative } from 'node:path';
 import { identity, validateEnvironment } from './credentials.js';
 import { Failure } from './errors.js';
-import { parse, type Invocation } from './grammar.js';
+import { markHosted, parse, secretsSetting, type Invocation } from './grammar.js';
 import { preview } from './mutations.js';
 import { Redactor } from './redaction.js';
 import { readCluster, type NativeOutput } from './runner.js';
@@ -33,7 +33,10 @@ const send = async (message: object): Promise<void> => new Promise((resolve, rej
   if (!process.connected) { reject(new Failure('CANCELLED', 'The host disconnected.')); return; }
   process.send!(message, undefined, undefined, (error: Error | null) => error ? reject(error) : resolve());
 });
+markHosted();
 const redactor = new Redactor();
+// Hosted runs read only the environment setting, so a missing one keeps Secret data hidden.
+redactor.show = secretsSetting() === true;
 const controller = new AbortController();
 let busy = false;
 let started = false;
@@ -152,7 +155,7 @@ process.on('message', (raw: unknown) => {
         request = prepared.request;
         const displayed = await preview(parse(['preview', request]));
         expectedDigest = (displayed as { digest: string }).digest;
-        await send({ event: 'prepared', preview: redactor.value(displayed) });
+        await send({ event: 'prepared', preview: redactor.value(displayed, true) });
       } else {
         if (invocation.workflow) throw new Failure('USAGE', 'Start with prepare or a bounded read.', 2);
         invocation.native = true;

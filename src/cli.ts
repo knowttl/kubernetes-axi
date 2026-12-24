@@ -1,11 +1,11 @@
 import { encode } from '@toon-format/toon';
-import { identity, configPath, profiles, validateEnvironment } from './credentials.js';
+import { identity, configPath, profiles, profileShowsSecrets, validateEnvironment } from './credentials.js';
 import { Failure } from './errors.js';
 import { readCluster } from './runner.js';
 import type { NativeOutput } from './runner.js';
-import { parse, commandHelp, clientOnly } from './grammar.js';
-import { guidance } from './metadata-pin.js';
-import { Redactor } from './redaction.js';
+import { parse, commandHelp, clientOnly, hosted, markHosted, secretsSetting, SecretRefusal, type Invocation } from './grammar.js';
+import { guidance, hostedGuidance } from './metadata-pin.js';
+import { Redactor, secretsNotice } from './redaction.js';
 import { preview } from './mutations.js';
 import { nativeConfigPaths } from './native.js';
 import { readFile } from 'node:fs/promises';
@@ -20,32 +20,47 @@ const help = {
 
 export async function main(args: string[], host: { transport?: HostTransport } = {}): Promise<void> {
   const redactor = new Redactor();
+  if (host.transport) markHosted();
   let native = false;
   const separator = args.indexOf('--');
   const ownArgs = args.slice(0, separator < 0 ? args.length : separator);
   const jsonFlags = ownArgs.filter(arg => arg === '--json');
   const cliArgs = [...ownArgs.filter(arg => arg !== '--json'), ...args.slice(ownArgs.length)];
   let json = jsonFlags.length > 0;
-  const output = (value: object): void => {
+  // The notice is printed once, and never in a hosted run, whose output stays as before.
+  const notice = (): boolean => redactor.vendorHidden && !hosted();
+  const output = (value: object, hide = false): void => {
     if ('native' in value && value.native === true) {
       const result = value as NativeOutput;
       process.stdout.write(redactor.text(result.stdout));
-      process.stderr.write(redactor.text(result.stderr));
+      process.stderr.write(redactor.text(result.stderr) + (notice() ? `kubernetes-axi: ${secretsNotice}\n` : ''));
       process.exitCode = result.exitCode;
-    } else process.stdout.write(`${json ? JSON.stringify(redactor.value(value)) : encode(redactor.value(value))}\n`);
+    } else {
+      const redacted = redactor.value(value, hide) as object;
+      const shown = notice() ? { ...redacted, secrets: secretsNotice } : redacted;
+      process.stdout.write(`${json ? JSON.stringify(shown) : encode(shown)}\n`);
+    }
   };
   try {
+    validateEnvironment();
     if (jsonFlags.length > 1) throw new Failure('USAGE', 'Supply --json once.', 2);
     if (cliArgs.length === 1 && cliArgs[0] === '--help') {
-      output(help);
+      output(hosted() ? { ...help, description: hostedGuidance } : help);
       return;
     }
-    const invocation = parse(cliArgs);
+    let invocation: Invocation;
+    try { invocation = parse(cliArgs); }
+    catch (error) {
+      // A file profile may enable Secret reads, so the refusal waits for its setting.
+      if (!(error instanceof SecretRefusal) || !await profileShowsSecrets(error.selection.config, error.selection.profile)) throw error;
+      invocation = parse(cliArgs, false, { showSecrets: true });
+    }
     validateEnvironment();
+    redactor.show = invocation.showSecrets || secretsSetting() === undefined && !invocation.nativeConfig && await profileShowsSecrets(invocation.config, invocation.profile);
     native = invocation.native;
     json ||= invocation.flags.get('output') === 'json';
     if (invocation.help) { output(commandHelp(invocation.command)); return; }
-    if (invocation.workflow?.kind === 'preview') { output(await preview(invocation)); return; }
+    if (invocation.workflow?.kind === 'preview') { output(await preview(invocation), true); return; }
     if (invocation.versionProbe) { process.stdout.write(`${JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version}\n`); return; }
     if (invocation.command.path === 'config path') { output(invocation.nativeConfig ? { paths: await nativeConfigPaths(invocation.nativeConfig) } : { path: configPath(invocation.config) }); return; }
     if (invocation.command.path === 'profile list') {

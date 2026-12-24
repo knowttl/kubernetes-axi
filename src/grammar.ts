@@ -13,6 +13,7 @@ export const metadata = JSON.parse(bytes.toString()) as { version: string; comma
 
 export interface Invocation {
   session?: boolean;
+  showSecrets: boolean;
   inputSha256?: string;
   workflow?: { kind: 'prepare' | 'server-dry-run' } | { kind: 'preview' | 'confirm'; key: string; digest: string };
   native: boolean;
@@ -37,7 +38,14 @@ const compactFlags: Record<string, string[]> = {
   'top node': ['namespace', 'selector'], 'top pod': ['namespace', 'all-namespaces', 'selector'],
 };
 
-export function parse(args: string[], session = false): Invocation {
+export interface Selection { config?: string; profile?: string; nativeConfig?: string }
+// A Secret read refused only because the profile has not been consulted yet.
+export class SecretRefusal extends Failure {
+  constructor(message: string, readonly selection: Selection) { super('CREDENTIAL_OUTPUT_REFUSED', message); }
+}
+
+export function parse(args: string[], session = false, options: { showSecrets?: boolean } = {}): Invocation {
+  const showSecrets = options.showSecrets ?? secretsSetting() === true;
   if (createHash('sha256').update(bytes).digest('hex') !== metadataSha256 || metadata.version !== 'v1.32.2') {
     throw new Failure('METADATA_STALE', 'Rebuild reviewed command metadata for the installed kubectl pin.');
   }
@@ -48,7 +56,7 @@ export function parse(args: string[], session = false): Invocation {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (argv.length === 0 && arg === 'help' && index + 1 < args.length) {
-      return parse([...args.slice(0, index), ...args.slice(index + 1), '--help'], session);
+      return parse([...args.slice(0, index), ...args.slice(index + 1), '--help'], session, options);
     }
     if (arg === '--credential-fd' || arg.startsWith('--credential-fd=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++index] ?? '';
@@ -58,7 +66,7 @@ export function parse(args: string[], session = false): Invocation {
     }
     if (argv.length === 0 && ['prepare', 'preview', 'confirm', 'server-dry-run'].includes(arg) && args[index + 1] === '--help' && index + 2 === args.length) {
       const uses: Record<string, string> = { prepare: 'prepare -- <Kubernetes mutation>', preview: 'preview <request-key>', confirm: 'confirm <request-key> --digest <preview-digest> [--context <native-context>]', 'server-dry-run': 'server-dry-run -- <Kubernetes mutation>' };
-      return { ...own, native: false, command: { path: arg, aliases: [], flags: [], use: uses[arg]!, description: 'Prepare frozen targets, preview them offline, confirm their exact digest, or explicitly request server dry run.', effect: arg === 'preview' ? 'localRead' : 'clusterWrite', access: arg === 'preview' ? 'read' : 'write' }, argv: [], positionals: [], flags: new Map(), help: true, home: false };
+      return { ...own, showSecrets, native: false, command: { path: arg, aliases: [], flags: [], use: uses[arg]!, description: 'Prepare frozen targets, preview them offline, confirm their exact digest, or explicitly request server dry run.', effect: arg === 'preview' ? 'localRead' : 'clusterWrite', access: arg === 'preview' ? 'read' : 'write' }, argv: [], positionals: [], flags: new Map(), help: true, home: false };
     }
     if (argv.length === 0 && ['prepare', 'server-dry-run'].includes(arg)) {
       if (args[index + 1] !== '--') throw new Failure('USAGE', `Use ${arg} -- <Kubernetes command and arguments>.`, 2);
@@ -83,7 +91,7 @@ export function parse(args: string[], session = false): Invocation {
       if (flags.has('context') && !own.nativeConfig) throw new Failure('USAGE', '--context on confirmation requires --native-config.', 2);
       workflow = { kind: arg as 'preview' | 'confirm', key, digest: flags.get('digest') ?? '' };
       validateSelection(own);
-      return { ...own, native: false, workflow, command: { path: arg, aliases: [], flags: [], use: arg, description: 'Inspect or confirm a frozen request.', effect: arg === 'preview' ? 'localRead' : 'clusterWrite', access: arg === 'preview' ? 'read' : 'write' }, argv: [], positionals: [], flags, help: false, home: false };
+      return { ...own, showSecrets, native: false, workflow, command: { path: arg, aliases: [], flags: [], use: arg, description: 'Inspect or confirm a frozen request.', effect: arg === 'preview' ? 'localRead' : 'clusterWrite', access: arg === 'preview' ? 'read' : 'write' }, argv: [], positionals: [], flags, help: false, home: false };
     }
     if (arg === 'native' && argv.length === 0) {
       if (args[index + 1] !== '--') throw new Failure('USAGE', 'Use kubernetes-axi [--profile <name>] native -- <kubectl arguments>.', 2);
@@ -109,7 +117,7 @@ export function parse(args: string[], session = false): Invocation {
   if (['auth status', 'profile list', 'config path', 'doctor'].includes(localCommand)) {
     validateSelection(own);
     if (own.nativeConfig && localCommand === 'profile list') throw new Failure('USAGE', 'Profiles belong to standard configuration. Omit --native-config to list profiles; use doctor with --native-config to inspect the selected native identity.', 2);
-    return { native: false, ...own, command: { path: localCommand, aliases: [], flags: ['config', 'profile', 'help'].map(name => ({ name, short: '', type: name === 'help' ? 'bool' : 'string', default: '', noOpt: name === 'help' ? 'true' : '', usage: '', effect: 'argument' })), use: localCommand, description: 'Inspect standard credential configuration without a cluster request.', effect: 'localRead', access: 'read' }, argv, positionals: [], flags: new Map(), help: argv.some(arg => ['--help', '-h'].includes(arg)), home: false };
+    return { native: false, showSecrets, ...own, command: { path: localCommand, aliases: [], flags: ['config', 'profile', 'help'].map(name => ({ name, short: '', type: name === 'help' ? 'bool' : 'string', default: '', noOpt: name === 'help' ? 'true' : '', usage: '', effect: 'argument' })), use: localCommand, description: 'Inspect standard credential configuration without a cluster request.', effect: 'localRead', access: 'read' }, argv, positionals: [], flags: new Map(), help: argv.some(arg => ['--help', '-h'].includes(arg)), home: false };
   }
   // Resolve the longest command path while respecting values of inherited flags.
   let command = metadata.commands.find(item => item.path === '')!;
@@ -202,14 +210,14 @@ export function parse(args: string[], session = false): Invocation {
       const { effect, resource } = classifyRoute(command.path === 'get' ? 'GET' : command.path === 'delete' ? 'DELETE' : command.path === 'replace' ? 'PUT' : 'POST', flags.get('raw')!);
       if (!directWrite && effect !== 'read') requireWrites();
       if (!['read', 'clusterWrite'].includes(effect)) throw new Failure('CAPABILITY_UNAVAILABLE', `Raw ${effect} routes require the corresponding explicit guarded command.`);
-      if (resource === 'secrets') throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata.');
+      if (resource === 'secrets' && !showSecrets) refuseSecret('Use compact get secrets for metadata.', own, session);
     }
     if (guarded) {
       requireWrites();
       if (!workflow || workflow.kind !== 'prepare') throw new Failure('PREVIEW_REQUIRED', 'Use prepare -- <command>, preview <request-key>, then confirm <request-key> --digest <digest>.');
-      if (command.path === 'create token' && !/^(true|1)$/i.test(process.env.KUBERNETES_AXI_ACQUIRE_CREDENTIAL ?? '')) throw new Failure('CAPABILITY_UNAVAILABLE', 'Token issuance requires KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true and a private delivery pipe on confirmation.');
+      if (command.path === 'create token') requireSwitch('KUBERNETES_AXI_ACQUIRE_CREDENTIAL', 'Token issuance requires KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true and a private delivery pipe on confirmation.', 'Token issuance');
     }
-    if (native && ['get', 'describe'].includes(command.path) && positionals.some((value, index) => (index === 0 || value.includes('/')) && value.split(',').some(resource => /^secrets?(?:$|[/.])/i.test(resource)))) throw new Failure('CREDENTIAL_OUTPUT_REFUSED', 'Use compact get secrets for metadata; public native Secret output is unavailable.');
+    if (!showSecrets && native && ['get', 'describe', 'apply view-last-applied'].includes(command.path) && positionals.some((value, index) => (index === 0 || value.includes('/')) && value.split(',').some(resource => /^secrets?(?:$|[/.])/i.test(resource)))) refuseSecret('Use compact get secrets for metadata; public native Secret output is unavailable.', own, session);
     if (own.nativeConfig && ['config set', 'config set-credentials', 'config view'].includes(command.path)) throw new Failure('USAGE', 'Raw native credential inspection and credential argv writes are unavailable.', 2);
     if (command.compatibilityLimit) throw new Failure('NOT_YET_SUPPORTED_STAGED', command.compatibilityLimit);
     if (directWrite) {
@@ -260,7 +268,7 @@ export function parse(args: string[], session = false): Invocation {
     }
   }
   validateSelection(own);
-  return { native, ...own, ...(session ? { session } : {}), ...(versionProbe ? { versionProbe: true } : {}), ...(workflow ? { workflow } : {}), ...(impersonated.user !== undefined || impersonated.groups.length || impersonated.uid !== undefined ? { impersonated } : {}), command, argv, positionals, flags, help, home: command.path === '' && positionals.length === 0 };
+  return { native, showSecrets, ...own, ...(session ? { session } : {}), ...(versionProbe ? { versionProbe: true } : {}), ...(workflow ? { workflow } : {}), ...(impersonated.user !== undefined || impersonated.groups.length || impersonated.uid !== undefined ? { impersonated } : {}), command, argv, positionals, flags, help, home: command.path === '' && positionals.length === 0 };
 }
 
 function validateSelection(own: { config?: string; profile?: string; nativeConfig?: string; trustExec: boolean }): void {
@@ -269,8 +277,35 @@ function validateSelection(own: { config?: string; profile?: string; nativeConfi
   if (own.nativeConfig && (own.config || own.profile || ['CONFIG', 'PROFILE', 'ORIGIN', 'AUTH', 'NAMESPACE', 'CERTIFICATE_AUTHORITY', 'TOKEN', 'CLIENT_CERTIFICATE', 'PRIVATE_KEY'].some(field => process.env[`KUBERNETES_AXI_${field}`] !== undefined))) throw new Failure('CONFIG_INVALID', 'Native selection cannot override a standard or hosted profile.');
 }
 
+let hostedRun = false;
+export function markHosted(): void { hostedRun = true; }
+export function hosted(): boolean { return hostedRun || /^(true|1)$/i.test(process.env.KUBERNETES_AXI_HOSTED ?? ''); }
+
+const setting = (name: string): boolean | undefined => {
+  const value = process.env[name];
+  return value === undefined || value === '' ? undefined : /^(true|1)$/i.test(value);
+};
+export const secretsSetting = (): boolean | undefined => setting('KUBERNETES_AXI_SHOW_SECRETS');
+export const secretsHint = 'Set showSecrets: true on the profile or KUBERNETES_AXI_SHOW_SECRETS=1 to read Secret data, which RBAC then decides.';
+
+// A hosted refusal keeps its earlier text. A session uses only the host-selected profile and environment.
+function refuseSecret(message: string, selection: Selection, session: boolean): never {
+  const text = session || hosted() ? message : `${message} ${secretsHint}`;
+  if (secretsSetting() === undefined && !selection.nativeConfig && !session) throw new SecretRefusal(text, selection);
+  throw new Failure('CREDENTIAL_OUTPUT_REFUSED', text);
+}
+
+// An extra switch only narrows writes: unset allows them, except in a hosted run, which keeps the earlier default.
+export function requireSwitch(name: string, hostedMessage: string, subject: string): void {
+  const value = setting(name);
+  if (value === true || value === undefined && !hosted()) return;
+  throw new Failure('CAPABILITY_UNAVAILABLE', value === undefined ? hostedMessage : `${subject} is disabled because ${name} is false. Unset it or set it to true.`);
+}
+
 export function requireWrites(): void {
-  if (!/^(false|0)$/i.test(process.env.KUBERNETES_AXI_READ_ONLY ?? '')) throw new Failure('READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.');
+  const readOnly = setting('KUBERNETES_AXI_READ_ONLY');
+  if (readOnly === true) throw new Failure('READ_ONLY', 'Writes are disabled because KUBERNETES_AXI_READ_ONLY is set to true.');
+  if (readOnly === undefined && hosted()) throw new Failure('READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.');
 }
 
 export function refuseReadOnly(): void {

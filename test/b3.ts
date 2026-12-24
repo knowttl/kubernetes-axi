@@ -112,7 +112,7 @@ export function mutationFixture(request: IncomingMessage, response: ServerRespon
       }
       if (existing) return send(path.endsWith('/scale') ? scale(existing) : existing);
       if (subresource || path.split('/').at(-1) === 'absent') return status('NotFound', 404);
-      const listKinds: Record<string, [string, string]> = { pods: ['v1', 'Pod'], configmaps: ['v1', 'ConfigMap'], deployments: ['apps/v1', 'Deployment'], replicasets: ['apps/v1', 'ReplicaSet'], widgets: ['synthetic.example/v1beta1', 'Widget'], poddisruptionbudgets: ['policy/v1', 'PodDisruptionBudget'], horizontalpodautoscalers: ['autoscaling/v2', 'HorizontalPodAutoscaler'] };
+      const listKinds: Record<string, [string, string]> = { pods: ['v1', 'Pod'], configmaps: ['v1', 'ConfigMap'], secrets: ['v1', 'Secret'], deployments: ['apps/v1', 'Deployment'], replicasets: ['apps/v1', 'ReplicaSet'], widgets: ['synthetic.example/v1beta1', 'Widget'], poddisruptionbudgets: ['policy/v1', 'PodDisruptionBudget'], horizontalpodautoscalers: ['autoscaling/v2', 'HorizontalPodAutoscaler'] };
       const listing = listKinds[path.split('/').at(-1)!];
       if (!listing) return status('NotFound', 404);
       let items = [...objects].filter(([key]) => path === '/api/v1/pods' ? key.includes('/pods/') : key.startsWith(path + '/') && !key.slice(path.length + 1).includes('/')).map(([, object]) => object);
@@ -492,12 +492,72 @@ export async function checkMutations({ run, check, environment, directory, reque
     ['prepare', '--', 'patch', 'configmap', 'selected', '-n', ns, '--type=merge', '-p', '{"data":{"value":"after"}}'],
     ['server-dry-run', '--', 'create', 'configmap', 'gated', '-n', ns, '--from-literal=value=after'],
     ['prepare', '--', 'create', `--raw=${core}/configmaps`, '-f', passthroughFile],
-  ]) await test(`dedicated-write-still-gated-by-default:${args.slice(0, 3).join(' ')}`, async () => {
+  ]) await test(`dedicated-write-gated-in-hosted-run-without-setting:${args.slice(0, 3).join(' ')}`, async () => {
+    writeFileSync(passthroughFile, JSON.stringify(passthroughManifest));
     delete environment.KUBERNETES_AXI_READ_ONLY;
-    const result = await run(args);
-    assert.equal((decode(result.stdout) as { error: { code: string } }).error.code, 'READ_ONLY');
-    assert.equal(requests.length, 0);
-    assert.equal(effects.length, 0);
+    environment.KUBERNETES_AXI_HOSTED = '1';
+    try {
+      const result = await run(args);
+      assert.equal((decode(result.stdout) as { error: { code: string } }).error.code, 'READ_ONLY');
+      assert.equal(requests.length, 0);
+      assert.equal(effects.length, 0);
+      delete environment.KUBERNETES_AXI_HOSTED;
+      const allowed = await run(args);
+      assert.equal(allowed.code, 0, allowed.stdout + allowed.stderr);
+      assert.equal(effects.filter(effect => !effect.dryRun).length, 0, 'preparation and server dry run change nothing');
+    } finally { delete environment.KUBERNETES_AXI_HOSTED; }
+  });
+  await test('secret-reads-follow-the-switch', async () => {
+    const own = Buffer.from(environment.SYNTHETIC_TOKEN!).toString('base64');
+    objects.set(`${core}/secrets/own`, doc('v1', 'Secret', 'own', ns, { data: { token: own, other: 'b3RoZXI=' } }));
+    const reads = [['get', 'secret', 'own', '-n', ns, '-o', 'json'], ['get', `--raw=${core}/secrets/own`], ['get', 'secrets', '-n', ns, '-o', 'yaml']];
+    for (const args of reads) {
+      const refused = await run(['native', '--', ...args]);
+      const failure = (decode(refused.stdout) as { error: { code: string; message: string } }).error;
+      assert.equal(failure.code, 'CREDENTIAL_OUTPUT_REFUSED');
+      assert.match(failure.message, /KUBERNETES_AXI_SHOW_SECRETS=1/);
+      assert.equal(requests.length, 0);
+    }
+    environment.KUBERNETES_AXI_SHOW_SECRETS = '1';
+    try {
+      for (const args of reads) {
+        const shown = await run(['native', '--', ...args]);
+        assert.equal(shown.code, 0, shown.stdout + shown.stderr);
+        assert.match(shown.stdout, /b3RoZXI=/, args.join(' '));
+        assert(!shown.stdout.includes(own) && !shown.stdout.includes(environment.SYNTHETIC_TOKEN!), 'the own credential stays hidden with the switch on');
+        assert.doesNotMatch(shown.stderr, /KUBERNETES_AXI_SHOW_SECRETS/);
+      }
+    } finally { delete environment.KUBERNETES_AXI_SHOW_SECRETS; }
+  });
+  await test('vendor-credential-fields-raise-the-notice', async () => {
+    objects.set(`${core}/configmaps/credentials`, doc('v1', 'ConfigMap', 'credentials', ns, { data: { password: 'synthetic-vendor-password' } }));
+    const hidden = await run(['native', '--', 'get', 'configmap', 'credentials', '-n', ns, '-o', 'yaml']);
+    assert.equal(hidden.code, 0, hidden.stdout + hidden.stderr);
+    assert.match(hidden.stdout, /password: \[REDACTED\]/);
+    assert(!hidden.stdout.includes('synthetic-vendor-password'));
+    assert.equal(hidden.stderr.match(/KUBERNETES_AXI_SHOW_SECRETS=1/g)?.length, 1);
+    const plain = await run(['native', '--', 'get', 'configmap', 'selected', '-n', ns, '-o', 'yaml']);
+    assert.doesNotMatch(plain.stderr, /KUBERNETES_AXI_SHOW_SECRETS/, 'no notice when nothing was hidden');
+    environment.KUBERNETES_AXI_SHOW_SECRETS = 'true';
+    try {
+      const shown = await run(['native', '--', 'get', 'configmap', 'credentials', '-n', ns, '-o', 'yaml']);
+      assert.match(shown.stdout, /password: synthetic-vendor-password/);
+      assert.doesNotMatch(shown.stderr, /KUBERNETES_AXI_SHOW_SECRETS/);
+    } finally { delete environment.KUBERNETES_AXI_SHOW_SECRETS; }
+  });
+  await test('previews-hide-caller-secrets-with-the-switch-on', async () => {
+    environment.KUBERNETES_AXI_SHOW_SECRETS = '1';
+    try {
+      const prepared = await run(['prepare', '--', 'create', 'configmap', 'caller', '-n', ns, '--from-literal=password=synthetic-caller-secret']);
+      assert.equal(prepared.code, 0, prepared.stdout + prepared.stderr);
+      const preview = await run(['preview', (decode(prepared.stdout) as { request: string }).request]);
+      assert.equal(preview.code, 0, preview.stdout + preview.stderr);
+      for (const printed of [prepared.stdout, preview.stdout]) {
+        assert(!printed.includes('synthetic-caller-secret'));
+        assert.doesNotMatch(printed, /KUBERNETES_AXI_SHOW_SECRETS/, 'previews raise no notice');
+      }
+      assert.match(preview.stdout, /\[REDACTED\]/);
+    } finally { delete environment.KUBERNETES_AXI_SHOW_SECRETS; }
   });
   await test('AC-029-raw-read-and-mutation', async () => {
     const read = await run(['native', '--', 'get', `--raw=${core}/configmaps/selected`]);
@@ -644,6 +704,17 @@ export async function checkMutations({ run, check, environment, directory, reque
     assert.equal((decode(result.stdout) as any).error.code, 'CAPABILITY_UNAVAILABLE');
     assert(!`${result.stdout}${result.stderr}`.includes(payload));
     assert.equal(requests.length, 0);
+    // The native form printed the Secret's last-applied data before. It now follows the Secret switch.
+    const native = await run(['native', '--', 'apply', 'view-last-applied', 'secret', 'selected', '-n', ns, '-o', 'json']);
+    assert.equal((decode(native.stdout) as any).error.code, 'CREDENTIAL_OUTPUT_REFUSED');
+    assert(!`${native.stdout}${native.stderr}`.includes(payload));
+    assert.equal(requests.length, 0);
+    environment.KUBERNETES_AXI_SHOW_SECRETS = '1';
+    try {
+      const shown = await run(['native', '--', 'apply', 'view-last-applied', 'secret', 'selected', '-n', ns, '-o', 'json']);
+      assert.equal(shown.code, 0, shown.stdout + shown.stderr);
+      assert(shown.stdout.includes(payload), 'with the switch on RBAC decides');
+    } finally { delete environment.KUBERNETES_AXI_SHOW_SECRETS; }
   });
   for (const [name, args, target, expected] of [
     ['AC-014-merge', ['patch', 'cm', 'selected', '-n', ns, '--type=merge', '-p', '{"data":{"value":"after"}}'], `${core}/configmaps/selected`, 'after'],
@@ -696,13 +767,14 @@ export async function checkMutations({ run, check, environment, directory, reque
   await test('R4-revoked-bulk-capability', async () => {
     const before = structuredClone([...objects]);
     const saved = await approved(['delete', 'configmaps', '-n', ns, '--all']);
-    delete environment.KUBERNETES_AXI_COLLECTION_DELETE;
+    environment.KUBERNETES_AXI_COLLECTION_DELETE = 'false';
     requests.length = 0;
     const result = await run(['confirm', saved.request, '--digest', saved.digest]);
-    assert.equal((decode(result.stdout) as any).error.code, 'CAPABILITY_UNAVAILABLE');
+    assert.deepEqual((decode(result.stdout) as any).error, { code: 'CAPABILITY_UNAVAILABLE', message: 'Bulk deletion is disabled because KUBERNETES_AXI_COLLECTION_DELETE is false. Unset it or set it to true.' });
     assert.equal(effects.length, 0); assert.equal(requests.length, 0);
     assert.deepEqual([...objects], before);
-    environment.KUBERNETES_AXI_COLLECTION_DELETE = 'true';
+    // An unset switch allows bulk deletion outside a hosted run.
+    delete environment.KUBERNETES_AXI_COLLECTION_DELETE;
     assert.equal((await confirm(saved)).state, 'complete');
   });
   for (const [type, path, value] of [
