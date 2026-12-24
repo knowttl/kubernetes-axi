@@ -1,4 +1,5 @@
 import { Failure } from './errors.js';
+import { hosted } from './hosted-run.js';
 
 const nonResourceRead = /^\/(?:api|apis|version|openapi\/v2|openapi\/v3(?:\/[a-z0-9.-]+)*|(?:healthz|livez|readyz)(?:\/[a-z0-9.-]+)*|metrics(?:\/slis)?)$/;
 const groupVersion = /^\/(?:api\/(v[0-9]+)|apis\/([a-z0-9](?:[-a-z0-9.]*[a-z0-9])?)(?:\/([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?))?)(?:\/(.*))?$/;
@@ -7,7 +8,7 @@ const resourceName = /^[a-z][a-z0-9-]*$/;
 const objectName = /^[-A-Za-z0-9._~!$&'()*+,=:@]+$/;
 const restricted = new Map<string, 'connection' | 'execution' | 'credentials'>([['proxy', 'connection'], ['portforward', 'connection'], ['exec', 'execution'], ['attach', 'execution'], ['token', 'credentials']]);
 
-export function classifyRoute(method: string, path: string): { effect: 'read' | 'clusterWrite' | 'execution' | 'connection' | 'credentials'; resource: string | undefined } {
+export function classifyRoute(method: string, path: string): { effect: 'read' | 'clusterWrite' | 'execution' | 'connection' | 'credentials'; resource: string | undefined; named?: true } {
   // URL parsing strips control characters and trailing spaces, so they are refused before any shape check.
   if (/[\s\x00-\x1f\x7f]/.test(path)) throw new Failure('EFFECT_UNCLASSIFIED', 'Remove white space and control characters from the raw route.');
   const queryStart = path.indexOf('?');
@@ -25,6 +26,8 @@ export function classifyRoute(method: string, path: string): { effect: 'read' | 
   const api = groupVersion.exec(url.pathname);
   if (!api || api[2] && !api[3]) {
     if (api && api[4] === undefined && readMethod) return { effect: streaming ? 'connection' : 'read', resource: undefined };
+    // A hosted run keeps the earlier text.
+    if (hosted()) throw new Failure('EFFECT_UNCLASSIFIED', 'Use a canonical /api/v1 or /apis/<group>/<version> route or a known API server path.');
     if (!readMethod) throw new Failure('EFFECT_UNCLASSIFIED', 'Raw writes require a versioned Kubernetes resource API route.');
     throw new Failure('EFFECT_UNCLASSIFIED', 'Use a canonical /api/v<n> or /apis/<group>/<version> route, or a known API server path such as /version.');
   }
@@ -41,6 +44,7 @@ export function classifyRoute(method: string, path: string): { effect: 'read' | 
     throw new Failure('EFFECT_UNCLASSIFIED', 'Use lower-case Kubernetes resource and subresource segments in the raw route.');
   }
   if (streaming) return { effect: 'connection', resource };
-  if (!readMethod) return { effect: 'clusterWrite', resource };
+  // Only a write to one object names it. Every other write may reach a collection.
+  if (!readMethod) return { effect: 'clusterWrite', resource, ...(name === undefined ? {} : { named: true as const }) };
   return { effect: 'read', resource };
 }

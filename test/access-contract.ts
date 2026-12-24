@@ -168,3 +168,54 @@ test('the CLI defers a Secret refusal to the file profile and the hosted transpo
     { code: 'CREDENTIAL_OUTPUT_REFUSED', message: 'Use compact get secrets for metadata; public native Secret output is unavailable.' });
   assert.notEqual((await run(['--config', config, '--profile', 'open', 'native', '--', 'get', 'secrets'], {}, true)).error.code, 'CREDENTIAL_OUTPUT_REFUSED', 'a hosted profile setting is accepted');
 });
+
+test('a hosted run prints the earlier write refusals, also with an explicit setting', () => {
+  process.env.KUBERNETES_AXI_HOSTED = '1';
+  for (const value of ['true', '1', '']) {
+    process.env.KUBERNETES_AXI_READ_ONLY = value;
+    assert.deepEqual([refusal(guarded[0]!)?.code, refusal(guarded[0]!)?.message], ['READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.'], value);
+  }
+  process.env.KUBERNETES_AXI_READ_ONLY = 'false';
+  process.env.KUBERNETES_AXI_ACQUIRE_CREDENTIAL = 'false';
+  assert.equal(refusal(['prepare', '--', 'create', 'token', 'reader'])?.message, 'Token issuance requires KUBERNETES_AXI_ACQUIRE_CREDENTIAL=true and a private delivery pipe on confirmation.');
+  for (const method of ['GET', 'POST']) assert.throws(() => classifyRoute(method, '/unknown'), { message: 'Use a canonical /api/v1 or /apis/<group>/<version> route or a known API server path.' });
+});
+
+test('an explicit off on collection deletion refuses every native collection delete before sending', () => {
+  const file = (name: string, text: string): string => { writeFileSync(join(directory, name), text); return join(directory, name); };
+  const single = file('single.yaml', '# one object\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\n');
+  const singleJson = file('single.json', '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"one"}}');
+  const several = [file('two.yaml', 'kind: ConfigMap\nmetadata:\n  name: one\n---\nkind: ConfigMap\nmetadata:\n  name: two\n'), file('list.yaml', 'apiVersion: v1\nkind: List\nitems: []\n'),
+    file('list.json', '{"kind":"ConfigMapList","items":[]}'), file('stream.json', '{"kind":"ConfigMap"}\n{"kind":"ConfigMap"}'), file('array.json', '[]'), directory, join(directory, 'missing.yaml')];
+  const deletes = (route: string): string[] => ['native', '--', 'delete', `--raw=${route}`];
+  const collections = [
+    ['delete', 'configmaps', '--all'], ['delete', 'configmaps', '-l', 'app=x'], ['delete', 'configmaps', '--selector=app=x'], ['delete', 'configmaps', '--field-selector=metadata.name=x'],
+    ['delete', 'configmap', 'one', 'two'], ['delete', 'configmap', 'one,two'], ['delete', 'configmap/one', 'configmap/two'], ['delete', 'configmap/one,configmap/two'], ['delete', 'configmaps,secrets', 'one'],
+    ['delete', 'configmaps'], ['delete', 'pods', '--all', '-A'], ['delete', '-f', single, '-f', singleJson], ['delete', '-f', `${single},${singleJson}`],
+    ...several.map(path => ['delete', '-f', path]), ['delete', '-f', single, '-l', 'app=x'],
+  ].map(args => ['native', '--', ...args]);
+  const routes = ['/api/v1/namespaces/n/configmaps', '/api/v1/namespaces/n/configmaps?labelSelector=app%3Dx', '/api/v1/configmaps', '/apis/apps/v1/namespaces/n/deployments', '/api/v1/namespaces'];
+  // Each route trick reaches the configmaps collection once the server normalizes it. Both forms are refused.
+  const tricks = ['/api/v1/namespaces/n/ConfigMaps', '/API/v1/namespaces/n/configmaps', '/api/v1/namespaces/n/%63onfigmaps', '/api/v1/namespaces/n/configmaps/one/%2e%2e', '/api/v1/namespaces/n/configmaps/one/..',
+    '/api/v1/namespaces/n/configmaps/./', '/api/v1/namespaces/n//configmaps', '/api/v1/namespaces/n/configmaps/', '/api/v1/namespaces/n/configmaps?', '/api/v1/namespaces/n/configmaps#one', '/api/v1/namespaces/n/configmaps/one%2F..'];
+  const named = [['native', '--', 'delete', 'configmap', 'one'], ['native', '--', 'delete', 'configmap/one'], ['native', '--', 'delete', '-f', single], ['native', '--', 'delete', '-f', singleJson],
+    deletes('/api/v1/namespaces/n/configmaps/one'), deletes('/api/v1/namespaces/n'), ['native', '--', 'delete', 'configmaps', 'one', '--all=false']];
+  for (const hostedRun of [false, true]) {
+    process.env.KUBERNETES_AXI_HOSTED = hostedRun ? '1' : '';
+    for (const args of [...collections, ...routes.map(deletes), ...named]) assert.equal(refusal(args), undefined, `unset allows ${args.join(' ')}`);
+  }
+  for (const hostedRun of [false, true]) for (const value of ['false', '0']) {
+    process.env.KUBERNETES_AXI_HOSTED = hostedRun ? '1' : '';
+    process.env.KUBERNETES_AXI_COLLECTION_DELETE = value;
+    const message = hostedRun ? 'Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.' : 'Bulk deletion is disabled because KUBERNETES_AXI_COLLECTION_DELETE is false. Unset it or set it to true.';
+    for (const args of [...collections, ...routes.map(deletes)]) assert.deepEqual([refusal(args)?.code, refusal(args)?.message], ['CAPABILITY_UNAVAILABLE', message], args.join(' '));
+    for (const route of tricks) {
+      assert.match(refusal(deletes(route))?.code ?? 'sent', /^(?:EFFECT_UNCLASSIFIED|CAPABILITY_UNAVAILABLE)$/, route);
+      assert.equal(refusal(deletes(routes[0]!))?.code, 'CAPABILITY_UNAVAILABLE', `${route} normalized`);
+    }
+    for (const args of named) assert.equal(refusal(args), undefined, args.join(' '));
+    assert(refusal(['native', '--', 'delete', '-k', directory]), 'kustomize stays refused');
+  }
+  process.env.KUBERNETES_AXI_COLLECTION_DELETE = 'true';
+  for (const args of collections) assert.equal(refusal(args), undefined, args.join(' '));
+});

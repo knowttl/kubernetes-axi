@@ -159,16 +159,18 @@ Generated grammar:
 - `confirm` needs the exact digest and original identity, rechecks every target, uses UID and resourceVersion preconditions and claims the request atomically.
   A repeated confirmation never replays a mutation.
 - Conflicts and transport failures return a failure with the method, route, upstream status where available and a reconciliation read of the target.
-  A definite 401 or 403 to the first change, answered with the API server's own `Status` object, is reported as `refused` with `changed: false` and its redacted message.
-  A plain-text reply or a proxy page is not claimed as a refusal and stays a failure to check.
+  A definite 401 or 403 to the first change, answered with the API server's own `Status` object with status `Failure` and the same code, is reported as `refused` with `changed: false` and its redacted message.
+  A plain-text reply, a proxy page or any other body is not claimed as a refusal and stays a failure to check.
   A refusal after an earlier change, or a lost reply, stays a failure or `uncertain`.
   A 5xx reply to a change is `uncertain`, because the change may have been applied.
   A hosted run leaves the refusal reason out unless Secret data is shown, since earlier releases never printed it.
-  Secret `data` and `stringData` values the caller sends are hidden as whole words of that refusal, whatever the switch says.
+  Secret `data`, `binaryData` and `stringData` values the caller sends are hidden in that refusal in every form the selected credential is hidden in, also inside a longer word, whatever the switch says.
+  They come from Secret bodies, merge and JSON patches to Secret routes and the last-applied annotation, and the decoded text of `data` is hidden too.
+  A value shorter than four characters is hidden only as a whole word, and a caller's value never raises the Secret notice.
   A change that fails before its request is handed to the network is journaled and reported as `not_sent` with `changed: false`.
   Partial operations stay failures and keep results for completed requests; prepare a fresh request for the rest.
 - Guarded bulk deletion needs at most 100 frozen objects and the API's `deletecollection` permission.
-  `KUBERNETES_AXI_COLLECTION_DELETE=false` refuses it.
+  `KUBERNETES_AXI_COLLECTION_DELETE=false` refuses it, and also refuses every native delete that does not name exactly one object, such as `--all`, selectors, several names, comma lists, several files, a file with more than one object or a raw collection route.
 - `server-dry-run` is an explicit `dryRun=All` API operation that never issues a confirmation.
 - Token issuance (`create token`) needs a duration of at most one hour and a private inherited pipe passed as `--credential-fd <fd>` to `confirm`.
   `KUBERNETES_AXI_ACQUIRE_CREDENTIAL=false` refuses it.
@@ -202,7 +204,7 @@ Generated grammar:
 - The selected credential is always redacted from output, including literal, escaped, URI, form, base64 and base64url forms at every byte alignment, with percent escapes matched in any letter case.
 - Secret data stays hidden by default.
   Native `get`, `describe` and `apply view-last-applied` of Secrets and raw Secret resource routes are refused before any request, and the refusal names the setting that allows them.
-  Credential-named fields and storage keys in other output become `[REDACTED]`, and the output says once that they were hidden and which setting shows them.
+  Credential-named fields and storage keys in other output become `[REDACTED]`, including a YAML block scalar under such a field, and the output says once that they were hidden and which setting shows them.
   Set `showSecrets: true` on the profile or `KUBERNETES_AXI_SHOW_SECRETS=1` to read them, and the API server's RBAC then decides.
   Private key blocks and JWTs stay hidden with the setting on.
   Compact `get secrets` returns metadata only.
@@ -325,8 +327,8 @@ Environment variables:
 | `KUBERNETES_AXI_CLIENT_CERTIFICATE`, `KUBERNETES_AXI_PRIVATE_KEY` | Certificate profile, used instead of the token. |
 | `KUBERNETES_AXI_NAMESPACE` | Optional default namespace. |
 | `KUBERNETES_AXI_READ_ONLY` | `true` or `1` refuses every write, native and guarded. `false`, `0`, empty or unset allows them. Values are case-insensitive and other values are rejected. See [Native identity](#native-identity) for local configuration edits. |
-| `KUBERNETES_AXI_COLLECTION_DELETE` | Unset or `true` allows guarded bulk deletion, `false` refuses it. |
-| `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` | Unset or `true` allows token issuance, `false` refuses it. |
+| `KUBERNETES_AXI_COLLECTION_DELETE` | Unset, empty, `true` or `1` allows bulk deletion. `false` or `0` refuses guarded bulk deletion and every native delete that does not name exactly one object, before any request. |
+| `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` | Unset, empty, `true` or `1` allows token issuance. `false` or `0` refuses it. |
 | `KUBERNETES_AXI_SHOW_SECRETS` | `true` or `1` shows Secret data and credential-named fields the cluster returns, and RBAC decides. `false` or `0` hides them even when the profile sets `showSecrets`. Unset uses the profile's `showSecrets`, which defaults to `false`. |
 | `KUBERNETES_AXI_HOSTED` | Set by a host such as Artium. With it, an unset `KUBERNETES_AXI_READ_ONLY` refuses guarded writes, an unset `KUBERNETES_AXI_COLLECTION_DELETE` or `KUBERNETES_AXI_ACQUIRE_CREDENTIAL` refuses its operation, refusals keep their earlier text and no Secret notice is printed. Hosted sessions and the host transport set it implicitly. |
 

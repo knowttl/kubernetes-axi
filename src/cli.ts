@@ -5,7 +5,7 @@ import { readCluster } from './runner.js';
 import type { NativeOutput } from './runner.js';
 import { parse, commandHelp, clientOnly, hosted, markHosted, secretsSetting, SecretRefusal, type Invocation } from './grammar.js';
 import { guidance, hostedGuidance } from './metadata-pin.js';
-import { Redactor, secretsNotice } from './redaction.js';
+import { Redactor, secretsNotice, withNotice } from './redaction.js';
 import { preview } from './mutations.js';
 import { nativeConfigPaths } from './native.js';
 import { readFile } from 'node:fs/promises';
@@ -33,7 +33,8 @@ export async function main(args: string[], host: { transport?: HostTransport } =
     if ('native' in value && value.native === true) {
       const result = value as NativeOutput;
       process.stdout.write(redactor.text(result.stdout));
-      process.stderr.write(redactor.text(result.stderr) + (notice() ? `kubernetes-axi: ${secretsNotice}\n` : ''));
+      const stderr = redactor.text(result.stderr);
+      process.stderr.write(notice() ? withNotice(stderr) : stderr);
       process.exitCode = result.exitCode;
     } else {
       const redacted = redactor.value(value, hide) as object;

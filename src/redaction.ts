@@ -6,14 +6,20 @@ const ownMark = `\u0000${randomUUID()}\u0000`;
 const CREDENTIAL_FIELD = 'token|password|clientSecret|privateKey|client-key-data|authorization';
 const credentialKey = new RegExp(`^(?:${CREDENTIAL_FIELD})$`, 'i');
 const jsonField = new RegExp(`("(?:${CREDENTIAL_FIELD})"\\s*:\\s*)"((?:\\\\.|[^"\\\\])*)"`, 'gi');
-const yamlField = new RegExp(`^(\\s*(?:${CREDENTIAL_FIELD})\\s*:\\s*)(.+)$`, 'gmi');
+// One line, so a field's value never reaches into the next line unless that line is indented under it.
+const yamlField = new RegExp(`^([ \\t]*(?:-[ \\t]+)?)((?:${CREDENTIAL_FIELD})[ \\t]*:[ \\t]*)(.*?)(\\r?)$`, 'gmi');
+const blockStart = /^(?:[|>][-+0-9]*)?[ \t]*(?:#.*)?$/;
+const placeholder = /^(?:\[REDACTED\]|<redacted>|redacted|\*+)$/i;
 const storageKey = /(?:AccountKey=|sig=)([^&\s]+)/gi;
 // Base64 forms of short values match ordinary text too often to be useful.
 const MIN_ENCODED = 8;
 export const secretsNotice = 'Secrets the cluster returned are hidden as [REDACTED]. Set showSecrets: true on the profile or KUBERNETES_AXI_SHOW_SECRETS=1 to show them.';
 
-function encodedForms(secret: string): string[] {
-  if (Buffer.byteLength(secret) < MIN_ENCODED) return [];
+/** Native stderr followed by the notice on its own line. */
+export const withNotice = (stderr: string): string => `${stderr}${stderr === '' || stderr.endsWith('\n') ? '' : '\n'}kubernetes-axi: ${secretsNotice}\n`;
+
+function encodedForms(secret: string, minimum: number): string[] {
+  if (Buffer.byteLength(secret) < minimum) return [];
   const bytes = Buffer.from(secret);
   return [0, 1, 2].flatMap(offset => {
     const core = Buffer.concat([Buffer.alloc(offset), bytes]).toString('base64')
@@ -54,18 +60,16 @@ function formAt(text: string, at: number, form: Form): boolean {
   return true;
 }
 
-function replaceForm(text: string, item: string, replacement: string): string {
-  if (!item.includes('%')) return text.includes(item) ? text.split(item).join(replacement) : text;
-  const form = compileForm(item);
-  let result = '';
-  let from = 0;
-  for (let at = text.indexOf(form.anchor, form.offset); at !== -1; at = text.indexOf(form.anchor, at + 1)) {
-    const start = at - form.offset;
-    if (start < from || !formAt(text, start, form)) continue;
-    result += text.slice(from, start) + replacement;
-    from = start + item.length;
+/** Every start of the form, overlapping ones included, so two forms that share text are hidden together. */
+function* occurrences(text: string, item: string): Generator<number> {
+  if (!item.includes('%')) {
+    for (let at = text.indexOf(item); at !== -1; at = text.indexOf(item, at + 1)) yield at;
+    return;
   }
-  return result + text.slice(from);
+  const form = compileForm(item);
+  for (let at = text.indexOf(form.anchor, form.offset); at !== -1; at = text.indexOf(form.anchor, at + 1)) {
+    if (formAt(text, at - form.offset, form)) yield at - form.offset;
+  }
 }
 
 /** Cuts text to at most limit characters without splitting a marker. */
@@ -98,11 +102,21 @@ function jwts(text: string): string {
 
 export class Redactor {
   private readonly forms = new Set<string>();
-  private ordered: string[] | undefined;
   /** Shows credential-named fields and storage keys the cluster returned. The tool's own credentials stay hidden. */
   show = false;
   /** Set once a value the cluster returned was hidden only because show is off. */
   vendorHidden = false;
+
+  /** Base64 forms of values shorter than minEncoded bytes are not registered. */
+  constructor(private readonly minEncoded = MIN_ENCODED) {}
+
+  /** A copy with the switch on that hides the same secrets and every one registered on it later. */
+  extended(minEncoded: number): Redactor {
+    const copy = new Redactor(minEncoded);
+    for (const form of this.forms) copy.forms.add(form);
+    copy.show = true;
+    return copy;
+  }
 
   register(...secrets: (string | undefined)[]): void {
     for (const secret of secrets) if (secret) {
@@ -112,37 +126,78 @@ export class Redactor {
       let uri: string[] = [];
       // RFC 3986 also escapes the characters encodeURIComponent leaves alone.
       try { const encoded = encodeURIComponent(secret); uri = [encoded, encoded.replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)]; } catch { /* A lone surrogate has no URI form. */ }
-      for (const form of [secret, json, goJson, secret.replaceAll('/', '\\/'), ...uri, formEncoded, Buffer.from(secret).toString('base64'), ...encodedForms(secret)]) {
-        for (const value of [form, JSON.stringify(form).slice(1, -1)]) if (!this.forms.has(value)) {
-          this.forms.add(value);
-          this.ordered = undefined;
-        }
+      // JSON encoders may escape the slash as well as quotes, backslashes and control characters.
+      for (const form of [secret, json, goJson, ...[secret, json, goJson].map(text => text.replaceAll('/', '\\/')), ...uri, formEncoded, Buffer.from(secret).toString('base64'), ...encodedForms(secret, this.minEncoded)]) {
+        for (const value of [form, JSON.stringify(form).slice(1, -1)]) this.forms.add(value);
       }
     }
   }
 
+  /** Finds every form on the original text first, so overlapping forms leave no part visible. */
   private own(value: string): string {
-    this.ordered ??= [...this.forms].sort((a, b) => b.length - a.length);
-    for (const form of this.ordered) value = replaceForm(value, form, ownMark);
-    return value;
+    let reach: Int32Array | undefined;
+    for (const form of this.forms) for (const at of occurrences(value, form)) {
+      reach ??= new Int32Array(value.length);
+      reach[at] = Math.max(reach[at]!, at + form.length);
+    }
+    if (!reach) return value;
+    let result = '';
+    let from = 0;
+    let start = -1;
+    let end = 0;
+    for (let at = 0; at < value.length; at++) {
+      const stop = reach[at]!;
+      if (stop === 0) continue;
+      if (start >= 0 && at <= end) { end = Math.max(end, stop); continue; }
+      if (start >= 0) { result += value.slice(from, start) + ownMark; from = end; }
+      start = at;
+      end = stop;
+    }
+    if (start >= 0) { result += value.slice(from, start) + ownMark; from = end; }
+    return result + value.slice(from);
   }
 
   private hidden(value: string, track: boolean): void {
-    // The marker text itself, a value that was only an always-hidden key or JWT, and the own credential raise no notice.
-    if (track && value.trim() !== '' && value.trim() !== MARKER && !value.includes(ownMark)) this.vendorHidden = true;
+    // An empty value, a placeholder, a value that was only an always-hidden key or JWT, and the own credential raise no notice.
+    const bare = value.trim().replace(/^(["'])(.*)\1$/s, '$2').trim();
+    if (track && bare !== '' && !placeholder.test(bare) && !value.includes(ownMark)) this.vendorHidden = true;
+  }
+
+  /** A credential-named YAML field hides its value and every line indented under it, such as a block scalar. */
+  private yaml(value: string, hide: boolean): string {
+    let result = '';
+    let from = 0;
+    yamlField.lastIndex = 0;
+    for (let field = yamlField.exec(value); field !== null; field = yamlField.exec(value)) {
+      const [line, lead = '', key = '', secret = '', ending = ''] = field;
+      // A boolean or null is never a secret.
+      if (/^(?:true|false|null|~)\s*$/i.test(secret)) continue;
+      const block = blockStart.test(secret);
+      let end = field.index + line.length;
+      if (block) {
+        let content = end;
+        for (let next = end; value[next] === '\n'; ) {
+          const stop = value.indexOf('\n', next + 1) < 0 ? value.length : value.indexOf('\n', next + 1);
+          const text = value.slice(next + 1, stop);
+          if (text.trim() !== '' && /^[ \t]*/.exec(text)![0].length <= lead.length) break;
+          if (text.trim() !== '') content = stop;
+          next = stop;
+        }
+        if (content === end) continue;
+        this.hidden(value.slice(end + 1, content), !hide);
+        end = content;
+      } else this.hidden(secret, !hide);
+      result += `${value.slice(from, field.index)}${lead}${key}${/\s$/.test(key) ? '' : ' '}${MARKER}${ending}`;
+      from = yamlField.lastIndex = end;
+    }
+    return result + value.slice(from);
   }
 
   /** Previews and journals pass hide, which keeps every rule on and never raises the notice. */
   text(value: string, hide = false): string {
     value = jwts(privateKeys(this.own(value)));
     if (!this.show || hide) {
-      value = value.replace(jsonField, (_match, field: string, secret: string) => { this.hidden(secret, !hide); return `${field}"${MARKER}"`; })
-        .replace(yamlField, (match, field: string, secret: string) => {
-          // A boolean or null is never a secret.
-          if (/^(?:true|false|null|~)\s*$/i.test(secret)) return match;
-          this.hidden(secret, !hide);
-          return `${field}${MARKER}`;
-        })
+      value = this.yaml(value.replace(jsonField, (_match, field: string, secret: string) => { this.hidden(secret, !hide); return `${field}"${MARKER}"`; }), hide)
         .replace(storageKey, (_match, secret: string) => { this.hidden(secret, !hide); return MARKER; });
     }
     return value.replaceAll(ownMark, MARKER);
@@ -153,7 +208,7 @@ export class Redactor {
     if (Array.isArray(data)) return data.map(value => this.value(value, hide));
     if (data !== null && typeof data === 'object') return Object.fromEntries(Object.entries(data).map(([key, value]) => {
       if ((!this.show || hide) && credentialKey.test(key) && value !== null && typeof value !== 'boolean') {
-        if (!hide && value !== null && value !== undefined && this.own(JSON.stringify(value)) === JSON.stringify(value)) this.hidden(typeof value === 'string' ? value : JSON.stringify(value), true);
+        if (!hide && value !== undefined) this.hidden(jwts(privateKeys(this.own(typeof value === 'string' ? value : JSON.stringify(value)))), true);
         return [this.text(key, hide), MARKER];
       }
       return [this.text(key, hide), this.value(value, hide)];

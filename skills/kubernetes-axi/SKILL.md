@@ -15,7 +15,7 @@ A hosted run, marked by KUBERNETES_AXI_HOSTED=1, keeps the earlier defaults, so 
 Native configuration edits require one explicit source file; follow https://github.com/knowttl/kubernetes-axi#native-identity for the local-write policy.
 Preparation reads exact targets; local preview makes no API calls.
 Confirmation is one-shot and refuses stale or changed targets.
-KUBERNETES_AXI_COLLECTION_DELETE=false refuses guarded bulk deletion.
+KUBERNETES_AXI_COLLECTION_DELETE=false refuses guarded bulk deletion and native deletes that do not name exactly one object.
 Use server-dry-run -- <mutation> for explicit API validation without persistence.
 Exec and attach require preparation and confirmation.
 In 0.1.x, interactive exec/attach/debug and standalone watch, follow and port-forward are refused before effects.
@@ -30,7 +30,7 @@ In 0.1.x, run editors, plugins and external render/diff helpers outside the CLI,
 Their execution inside the CLI is refused before effects.
 Generic proxy listeners and credential overrides remain refused.
 Impersonation with --as, --as-group and --as-uid outside preparation, server dry run and confirmation, --subresource=status, scale or resize on reads, and canonical raw GET routes other than watch, follow, proxy, port-forward, exec, attach and token routes go to the API server, whose RBAC decides.
-Secret data stays hidden by default, so native and raw Secret reads are refused before any request.
+Secret data stays hidden by default, so native Secret reads and raw Secret routes, writes included, are refused before any request.
 Set showSecrets: true on the profile or KUBERNETES_AXI_SHOW_SECRETS=1 to read them, and RBAC then decides.
 The selected credential always stays hidden.
 Native completion, options, plugin list and version --client=true work without credentials.

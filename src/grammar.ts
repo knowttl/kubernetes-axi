@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { Failure } from './errors.js';
 import { metadataSha256, executionLimit } from './metadata-pin.js';
+import { hosted, markHosted } from './hosted-run.js';
 import { classifyRoute } from './route-policy.js';
 
 export interface Flag { name: string; short: string; type: string; default: string; noOpt: string; usage: string; effect: string }
@@ -128,6 +130,7 @@ export function parse(args: string[], session = false, options: { showSecrets?: 
   let ended = false;
   let stdinInput = false;
   let remoteFilename = false;
+  const filenames: string[] = [];
   for (let index = 0; index < tokens.length; index++) {
     const arg = tokens[index]!;
     if (arg === '--') { ended = true; continue; }
@@ -168,6 +171,7 @@ export function parse(args: string[], session = false, options: { showSecrets?: 
       const csv = value.replace(/^(?:\r?\n)+|\r$/g, '');
       for (const [, field, separator] of csv.matchAll(/("(?:[^"]|"")*"|[^",\n]*?)(,|\r?\n|$)/gy)) {
         const filename = field!.replace(/^"|"$/g, '');
+        filenames.push(filename);
         stdinInput ||= filename === '-';
         remoteFilename ||= /^https?:\/\//i.test(filename);
         if (separator !== ',') break;
@@ -246,7 +250,10 @@ export function parse(args: string[], session = false, options: { showSecrets?: 
       if (!(own.nativeConfig && flag.name === 'context') && !raw && !writeInput && !boundedExecution && !impersonation && !subresourceRead && !['argument', 'presentation'].includes(flag.effect)) throw new Failure('USAGE', `--${flag.name} is unavailable under the isolated bounded-read policy (${flag.effect}).`, 2);
       if (flag.name === 'output' && /file[=\s]|template-file/.test(flags.get(flag.name)!)) throw new Failure('USAGE', 'File templates require a later local-file capability.', 2);
     }
-    if (directWrite) refuseReadOnly();
+    if (directWrite) {
+      refuseReadOnly();
+      if (command.path === 'delete' && setting('KUBERNETES_AXI_COLLECTION_DELETE') === false && collectionDelete(positionals, flags, filenames)) bulkDeletion();
+    }
     else if (command.effect === 'clusterWrite') {
       requireWrites();
       if (!workflow) throw new Failure('PREVIEW_REQUIRED', 'Use prepare -- <command>, preview <request-key>, then confirm <request-key> --digest <digest>.');
@@ -277,9 +284,7 @@ function validateSelection(own: { config?: string; profile?: string; nativeConfi
   if (own.nativeConfig && (own.config || own.profile || ['CONFIG', 'PROFILE', 'ORIGIN', 'AUTH', 'NAMESPACE', 'CERTIFICATE_AUTHORITY', 'TOKEN', 'CLIENT_CERTIFICATE', 'PRIVATE_KEY'].some(field => process.env[`KUBERNETES_AXI_${field}`] !== undefined))) throw new Failure('CONFIG_INVALID', 'Native selection cannot override a standard or hosted profile.');
 }
 
-let hostedRun = false;
-export function markHosted(): void { hostedRun = true; }
-export function hosted(): boolean { return hostedRun || /^(true|1)$/i.test(process.env.KUBERNETES_AXI_HOSTED ?? ''); }
+export { hosted, markHosted };
 
 const setting = (name: string): boolean | undefined => {
   const value = process.env[name];
@@ -295,17 +300,49 @@ function refuseSecret(message: string, selection: Selection, session: boolean): 
   throw new Failure('CREDENTIAL_OUTPUT_REFUSED', text);
 }
 
-// An extra switch only narrows writes: unset allows them, except in a hosted run, which keeps the earlier default.
+// An extra switch only narrows writes: unset allows them. A hosted run keeps the earlier default and text.
 export function requireSwitch(name: string, hostedMessage: string, subject: string): void {
   const value = setting(name);
-  if (value === true || value === undefined && !hosted()) return;
-  throw new Failure('CAPABILITY_UNAVAILABLE', value === undefined ? hostedMessage : `${subject} is disabled because ${name} is false. Unset it or set it to true.`);
+  if (hosted()) {
+    if (value !== true) throw new Failure('CAPABILITY_UNAVAILABLE', hostedMessage);
+    return;
+  }
+  if (value === false) throw new Failure('CAPABILITY_UNAVAILABLE', `${subject} is disabled because ${name} is false. Unset it or set it to true.`);
 }
 
 export function requireWrites(): void {
   const readOnly = setting('KUBERNETES_AXI_READ_ONLY');
+  if (hosted()) {
+    if (readOnly !== false) throw new Failure('READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.');
+    return;
+  }
   if (readOnly === true) throw new Failure('READ_ONLY', 'Writes are disabled because KUBERNETES_AXI_READ_ONLY is set to true.');
-  if (readOnly === undefined && hosted()) throw new Failure('READ_ONLY', 'Writes require KUBERNETES_AXI_READ_ONLY=false and explicit confirmation.');
+}
+
+export const bulkDeletion = (): void => requireSwitch('KUBERNETES_AXI_COLLECTION_DELETE', 'Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.', 'Bulk deletion');
+
+// A native delete counts as a collection delete unless it provably names one object.
+function collectionDelete(positionals: string[], flags: Map<string, string>, filenames: string[]): boolean {
+  if (flags.has('raw')) return !classifyRoute('DELETE', flags.get('raw')!).named;
+  if (flags.get('all') === 'true' || flags.get('all-namespaces') === 'true' || ['selector', 'field-selector', 'kustomize'].some(name => flags.has(name))) return true;
+  if (filenames.length) return positionals.length > 0 || filenames.length !== 1 || !singleObject(filenames[0]!);
+  if (positionals.some(value => value.includes(','))) return true;
+  const [first = '', second] = positionals;
+  return positionals.length === 1 ? !/^[^/]+\/[^/]+$/.test(first) : positionals.length !== 2 || first.includes('/') || second!.includes('/');
+}
+
+function singleObject(path: string): boolean {
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); } catch { return false; }
+  try {
+    const value = JSON.parse(text) as unknown;
+    return !!value && typeof value === 'object' && !Array.isArray(value) && !('items' in value) && !/List$/.test(String((value as { kind?: unknown }).kind));
+  } catch {
+    // A JSON stream holds several objects, and other unreadable JSON cannot be decided.
+    if (/^\s*[{[]/.test(text)) return false;
+  }
+  const documents = text.split(/^(?:---|\.\.\.)(?:[ \t].*)?$/m).filter(document => document.split('\n').some(line => line.trim() !== '' && !line.trimStart().startsWith('#')));
+  return documents.length === 1 && !/^items[ \t]*:/m.test(documents[0]!) && !/^kind[ \t]*:[ \t]*["']?\w*List["']?[ \t]*$/m.test(documents[0]!);
 }
 
 export function refuseReadOnly(): void {

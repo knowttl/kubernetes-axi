@@ -9,9 +9,9 @@ import { fstatSync, writeFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { configPath } from './credentials.js';
 import { Failure } from './errors.js';
-import { requireWrites, requireSwitch, boundedRequestTimeout, hosted } from './grammar.js';
+import { bulkDeletion, requireWrites, requireSwitch, boundedRequestTimeout, hosted } from './grammar.js';
 import type { Invocation } from './grammar.js';
-import { clip, type Redactor } from './redaction.js';
+import { clip, Redactor } from './redaction.js';
 import { privateDirectory, readPrivate, writePrivate } from './private-files.js';
 import { remoteSession } from './remote-session.js';
 import { classifyRoute } from './route-policy.js';
@@ -75,37 +75,51 @@ export async function preview(invocation: Invocation): Promise<object> {
     help: [`${prefix(invocation)} confirm ${saved.plan.key} --digest ${saved.digest}${saved.plan.nativeContext === undefined ? '' : ` --context '${saved.plan.nativeContext.replaceAll("'", "'\\''")}'`}`] };
 }
 
-const bulkDeletion = (): void => requireSwitch('KUBERNETES_AXI_COLLECTION_DELETE', 'Bulk deletion also requires KUBERNETES_AXI_COLLECTION_DELETE=true.', 'Bulk deletion');
-
-function refusalReason(reply: Reply, redactor: Redactor, sent: unknown): { reason?: string } {
+function refusalReason(reply: Reply, redactor: Redactor, change: Change): { reason?: string } {
   // Main never printed this text, so a hosted run without the switch leaves it out.
   if (hosted() && !redactor.show || typeof reply.body.message !== 'string') return {};
-  // Values the caller sent are hidden as whole words of this reason only, longest first.
-  const message = [...new Set(callerSecrets(sent))].sort((a, b) => b.length - a.length)
-    .reduce((text, value) => text.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'gu'), '[REDACTED]'), redactor.text(reply.body.message));
-  return { reason: clip(message, 300) };
+  // Values the caller sent are hidden with the own credential in one pass, in every form a registered secret has, so they never raise the notice.
+  const values = [...new Set(callerSecrets(change.body, /\/secrets(?:\/|\?|$)/.test(change.path)))];
+  const caller = redactor.extended(4);
+  caller.register(...values.filter(value => value.length >= 4));
+  const short = values.filter(value => value.length < 4).sort((a, b) => b.length - a.length).map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  let message = caller.text(reply.body.message);
+  if (short.length) message = message.replace(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${short.join('|')})(?![\\p{L}\\p{N}_])`, 'gu'), '[REDACTED]');
+  return { reason: clip(redactor.text(message), 300) };
 }
 
+const secretFields = ['data', 'binaryData', 'stringData'];
+
 /** The Secret values a caller sends, so a refusal that echoes them hides them whatever the secrets switch says. */
-function callerSecrets(value: unknown): string[] {
+function callerSecrets(value: unknown, secretRoute: boolean): string[] {
   const found: string[] = [];
-  const add = (item: unknown) => {
-    if (typeof item !== 'string') return;
-    if (item !== '') found.push(item);
+  const add = (item: unknown, encoded: boolean): void => {
+    if (typeof item !== 'string' || item === '') return;
+    found.push(item);
+    // Secret data is base64, and a refusal may quote its decoded text.
+    if (encoded && item.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(item)) found.push(Buffer.from(item, 'base64').toString());
   };
-  const walk = (item: unknown): void => {
-    if (Array.isArray(item)) { item.forEach(walk); return; }
+  const walk = (item: unknown, secret: boolean): void => {
+    if (Array.isArray(item)) { item.forEach(entry => walk(entry, secret)); return; }
     if (!item || typeof item !== 'object') return;
     const body = item as Record<string, unknown>;
-    if (typeof body.path === 'string' && /^\/(?:data|binaryData|stringData)\//.test(body.path)) add(body.value);
-    if (body.kind === 'Secret') for (const field of ['data', 'binaryData', 'stringData']) {
-      const entries = body[field];
-      if (entries && typeof entries === 'object') for (const entry of Object.values(entries)) add(entry);
+    // A JSON Patch operation places its value at its pointer.
+    if (typeof body.op === 'string' && typeof body.path === 'string') {
+      walk(body.path.split('/').slice(1).reduceRight<unknown>((inner, part) => ({ [part.replaceAll('~1', '/').replaceAll('~0', '~')]: inner }), body.value), secret);
     }
-    Object.values(body).forEach(walk);
+    if (secret || body.kind === 'Secret') for (const field of secretFields) {
+      const entries = body[field];
+      if (entries && typeof entries === 'object') for (const entry of Object.values(entries)) add(entry, field !== 'stringData');
+    }
+    const applied = (body.metadata as { annotations?: Record<string, unknown> } | undefined)?.annotations?.['kubectl.kubernetes.io/last-applied-configuration'];
+    if (typeof applied === 'string') {
+      add(applied, false);
+      try { walk(JSON.parse(applied), secret); } catch { /* The annotation is hidden as a whole. */ }
+    }
+    for (const [key, entry] of Object.entries(body)) if (!secretFields.includes(key)) walk(entry, false);
   };
-  walk(value);
-  return found;
+  walk(value, secretRoute);
+  return found.filter(item => item !== '');
 }
 
 function publicBody(value: unknown, secret = false): unknown {
@@ -197,7 +211,7 @@ export async function mutationSession(configFile: string, invocation: Invocation
             if (!validDocument(body)) throw new Error('invalid');
             resolve({ status: response.statusCode ?? 502, body });
           } catch {
-            // A refusal may come from a proxy or webhook in plain text and still proves nothing changed.
+            // A proxy may refuse in plain text or HTML. That answer is a failure with a reconciled result, never a proven refusal.
             if (response.statusCode === 401 || response.statusCode === 403) resolve({ status: response.statusCode, body: {}, text });
             else reject(new Failure('UPSTREAM_INVALID', 'The API returned an invalid JSON envelope.'));
           }
@@ -278,8 +292,8 @@ export async function mutationSession(configFile: string, invocation: Invocation
         const reply = await upstream(change.method, change.path, change.body, change.contentType, change.wire);
         // A later refusal cannot prove the whole command changed nothing.
         // Only the API server's own Status answer proves the refusal; a proxy page keeps the check-the-result path.
-        if ((reply.status === 401 || reply.status === 403) && index === 0 && reply.body.kind === 'Status') {
-          Object.assign(result, { outcome: 'refused', upstreamStatus: reply.status, changed: false, ...refusalReason(reply, redactor, change.body) });
+        if ((reply.status === 401 || reply.status === 403) && index === 0 && reply.body.kind === 'Status' && reply.body.status === 'Failure' && reply.body.code === reply.status) {
+          Object.assign(result, { outcome: 'refused', upstreamStatus: reply.status, changed: false, ...refusalReason(reply, redactor, change) });
           saved.state = 'failed';
           await persist();
           process.exitCode = 1;
