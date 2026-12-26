@@ -224,7 +224,7 @@ Standalone watches, followed logs and port forwarding are also refused before ef
 Credentials come only from existing config/profile and secure credential references.
 Tool-managed sessions never read credential secrets from terminal prompts.
 Interactive `exec` and `attach` are not planned.
-Canonical streaming redaction is tracked in [issue #34](https://github.com/knowttl/kubernetes-axi/issues/34).
+Standalone watch, follow and port-forward are refused and not planned.
 Existing hosted bounded/noninteractive byte sessions, watches, followed logs and forwarding retain their established behavior.
 
 `prepare -- debug --attach=false` still prepares named create or ephemeral-container patches through the mutation policy, while `native -- debug --attach=false` sends them directly.
